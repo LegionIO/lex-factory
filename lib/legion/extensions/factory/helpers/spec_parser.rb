@@ -1,14 +1,18 @@
 # frozen_string_literal: true
 
+require 'legion/logging'
+
 module Legion
   module Extensions
     module Factory
       module Helpers
         module SpecParser
+          extend Legion::Logging::Helper
+
           module_function
 
-          def parse(file_path:)
-            return { success: false, error: 'file not found' } unless ::File.exist?(file_path)
+          def parse(file_path:, **)
+            return { success: false, error: 'file not found' } unless ::File.file?(file_path)
 
             content = ::File.read(file_path)
             title = extract_title(content)
@@ -23,11 +27,12 @@ module Legion
               code_blocks: code_blocks,
               raw:         content
             }
-          rescue StandardError => e
+          rescue IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :parse_spec)
             { success: false, error: e.message }
           end
 
-          def raw_content(file_path:)
+          def raw_content(file_path:, **)
             ::File.read(file_path)
           end
 

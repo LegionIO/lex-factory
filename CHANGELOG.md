@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.5] - 2026-12-24
+
+### Changed
+- Factory leaves tasks pending when Codegen is unavailable and counts distinct, nonempty output files during generation.
+- Delivery uses verified task counts and Validator checks. Missing evidence produces an unassessed result. Failed checks block delivery even when the weighted score clears the threshold.
+- `run_pipeline` returns the measured gate and reports success only on passing delivery. Resuming a run requires a fresh review and unchanged artifacts.
+- Standalone loads use the installed Legion helpers. Configure policy under `extensions.factory`.
+
 ## [0.1.4] - 2026-03-30
 
 ### Changed

@@ -1,7 +1,12 @@
 # frozen_string_literal: true
 
-require 'legion/json'
+require 'digest'
 require 'fileutils'
+require 'timeout'
+require 'legion/json'
+require 'legion/logging'
+require 'legion/extensions/factory/helpers/spec_parser'
+require 'legion/extensions/factory/helpers/quality_gate'
 
 module Legion
   module Extensions
@@ -10,222 +15,212 @@ module Legion
         include Legion::JSON::Helper
         include Legion::Logging::Helper
 
+        STATE_VERSION = 1
+
         attr_reader :spec_path, :output_dir
 
-        def initialize(spec_path:, output_dir: nil, threshold: nil, max_retries: nil)
+        def initialize(spec_path:, output_dir: nil, threshold: nil, max_retries: nil, **)
+          config = Legion::Extensions::Factory.settings
           @spec_path   = spec_path
-          @output_dir  = output_dir || factory_settings[:output_dir] || Helpers::Constants::DEFAULT_OUTPUT_DIR
-          @threshold   = threshold || factory_settings[:satisfaction_threshold] || Helpers::Constants::DEFAULT_SATISFACTION_THRESHOLD
-          @max_retries = max_retries || factory_settings[:max_retries_per_stage] || Helpers::Constants::DEFAULT_MAX_RETRIES
+          @output_dir  = output_dir || config[:output_dir]
+          @threshold   = threshold || config[:satisfaction_threshold]
+          @max_retries = max_retries || config[:max_retries_per_stage]
           @context     = load_state
-          ::FileUtils.mkdir_p(@output_dir)
         end
 
-        def run
-          Helpers::Constants::STAGES.each do |stage|
-            next if @context[:completed_stages]&.include?(stage)
+        def run(**, &)
+          prepare_run
+          Legion::Extensions::Factory::Helpers::Constants::STAGES.each do |stage|
+            next if @context[:completed_stages].include?(stage)
 
             @context[:current_stage] = stage
             save_state
-
-            @context = send(:"stage_#{stage}", @context)
-
-            @context[:completed_stages] ||= []
+            send(:"stage_#{stage}", @context, &)
             @context[:completed_stages] << stage
             @context[:current_stage] = nil
             save_state
           end
 
+          gate = @context.dig(:deliver, :gate_result)
           {
-            success:          true,
+            success:          gate[:pass],
+            status:           gate[:status],
+            gate_result:      gate,
             stages_completed: @context[:completed_stages].size,
             output_dir:       @output_dir
           }
-        rescue StandardError => e
-          log.error "PipelineRunner#run failed at stage #{@context[:current_stage]}: #{e.message}"
-          save_state
+        rescue IOError, SystemCallError, Timeout::Error => e
+          handle_exception(e, level: :error, operation: :run_pipeline, stage: @context[:current_stage])
           { success: false, error: e.message, last_stage: @context[:current_stage] }
         end
 
-        def status
+        def status(**)
           {
-            spec_path:        @spec_path,
+            spec_path:        @context.dig(:spec, :file_path) || @spec_path,
             output_dir:       @output_dir,
             current_stage:    @context[:current_stage],
-            completed_stages: @context[:completed_stages] || []
+            completed_stages: @context[:completed_stages],
+            gate_result:      @context.dig(:deliver, :gate_result)
           }
         end
 
         private
 
+        def prepare_run
+          @context = default_context if @context[:spec] && (@context.dig(:spec, :file_path) != @spec_path || @context[:raw_spec] != ::File.read(@spec_path))
+          # A saved score is historical, never proof for the next delivery.
+          @context[:completed_stages].delete(:deliver)
+          @context.delete(:deliver)
+          @context[:completed_stages].delete(:develop) if @context.dig(:develop, :strategy).to_s == 'unavailable'
+        end
+
         def stage_discover(ctx)
-          parsed = Helpers::SpecParser.parse(file_path: @spec_path)
+          parsed = Legion::Extensions::Factory::Helpers::SpecParser.parse(file_path: @spec_path)
+          raise IOError, parsed[:error] unless parsed[:success]
+
           ctx[:spec]     = parsed
-          ctx[:raw_spec] = Helpers::SpecParser.raw_content(file_path: @spec_path)
+          ctx[:raw_spec] = parsed[:raw]
           ctx[:discover] = {
             title:        parsed[:title],
             sections:     parsed[:sections],
             code_blocks:  parsed[:code_blocks],
-            requirements: extract_requirements(parsed)
+            requirements: parsed[:sections].flat_map { |section| section[:items] }.reject(&:empty?)
           }
-          ctx
         end
 
         def stage_define(ctx)
-          requirements = ctx.dig(:discover, :requirements) || []
+          requirements = ctx[:discover][:requirements]
           ctx[:define] = {
             tasks:      requirements.map.with_index(1) { |req, i| { id: i, requirement: req, status: :pending } },
             task_count: requirements.size
           }
-          ctx
         end
 
         def stage_develop(ctx)
-          tasks = ctx.dig(:define, :tasks) || []
-
-          if codegen_available?
-            develop_with_codegen(ctx, tasks)
-          else
-            tasks.each { |t| t[:status] = :completed }
-            ctx[:develop] = { tasks_completed: tasks.size, tasks_failed: 0, strategy: :stub }
-          end
-
-          ctx
+          tasks = ctx[:define][:tasks]
+          artifacts = []
+          available = codegen_available?
+          tasks.each { |task| run_codegen_task(task, artifacts) } if available
+          ctx[:develop] = {
+            tasks_completed: artifacts.size,
+            tasks_failed:    tasks.count { |task| task[:status] == :failed },
+            strategy:        available ? :codegen : :unavailable,
+            spec_title:      ctx[:discover][:title],
+            spec_length:     ctx[:raw_spec].length,
+            artifacts:       artifacts
+          }
         end
 
         def stage_deliver(ctx)
-          tasks_total     = ctx.dig(:define, :task_count) || 0
-          tasks_completed = ctx.dig(:develop, :tasks_completed) || 0
-          completeness    = tasks_total.positive? ? tasks_completed.to_f / tasks_total : 0.0
-
-          gate_result = Helpers::QualityGate.score(
-            completeness: completeness,
-            correctness:  1.0,
-            quality:      1.0,
-            security:     1.0,
-            threshold:    @threshold
+          development = ctx[:develop]
+          artifacts = development[:artifacts]
+          total = ctx[:define][:tasks].size
+          current = artifacts.select { |artifact| current_artifact?(artifact) }
+          # Only trusted in-process callers can supply a review. Never execute
+          # generated Ruby, specs or a command from the request.
+          if block_given? && !current.empty? && current.size == total
+            review = yield(artifacts: current.map { |artifact| artifact.transform_values(&:dup) })
+            current = current.select { |artifact| current_artifact?(artifact) }
+          end
+          changed = artifacts.size - current.size
+          gate = Legion::Extensions::Factory::Helpers::QualityGate.measure(
+            tasks_completed: current.size,
+            tasks_total:     total,
+            tasks_failed:    development[:tasks_failed] + changed,
+            review_result:   changed.zero? ? review : nil,
+            threshold:       @threshold
           )
+          gate[:reason] = :artifact_changed if changed.positive?
+          gate[:reason] = :codegen_unavailable if total.positive? && development[:strategy].to_s == 'unavailable'
 
           ctx[:deliver] = {
-            gate_result: gate_result,
-            summary:     "Pipeline complete: #{tasks_completed}/#{tasks_total} tasks"
+            gate_result: gate,
+            summary:     "#{current.size}/#{total} generated tasks, validation #{gate[:status]}"
           }
-          ctx
         end
 
         def codegen_available?
+          # Codegen is an optional extension loaded by the host.
           defined?(Legion::Extensions::Codegen::Runners::FromGap) &&
             Legion::Extensions::Codegen::Runners::FromGap.respond_to?(:generate)
         end
 
-        def develop_with_codegen(ctx, tasks)
-          counters  = { completed: 0, failed: 0 }
-          artifacts = []
-
-          tasks.each { |task| run_codegen_task(task, counters, artifacts) }
-
-          ctx[:develop] = build_develop_context(ctx, counters, artifacts)
-        end
-
-        def run_codegen_task(task, counters, artifacts)
+        def run_codegen_task(task, artifacts)
           result = Legion::Extensions::Codegen::Runners::FromGap.generate(
             gap: { id: task[:id], type: :runner_method, intent: task[:requirement] }
           )
-          apply_task_result(task, result, counters, artifacts)
-        rescue StandardError => e
-          log.error "PipelineRunner#run_codegen_task failed for task #{task[:id]}: #{e.message}"
-          task[:status] = :failed
-          task[:reason] = e.message
-          counters[:failed] += 1
+          return fail_task(task, :invalid_response) unless result.is_a?(Hash)
+          return fail_task(task, result[:reason] || :generation_failed) unless result[:success] == true
+          return fail_task(task, :invalid_response) if result.key?(:gap_id) && result[:gap_id] != task[:id]
+
+          artifact = generated_artifact(result, artifacts)
+          return fail_task(task, :invalid_artifact) unless artifact
+
+          artifacts << artifact.merge(task_id: task[:id])
+          task.merge!(status: :completed, generation_id: artifact[:generation_id], file_path: artifact[:file_path])
+        rescue IOError, SystemCallError, RuntimeError => e
+          handle_exception(e, level: :warn, operation: :run_codegen_task, task_id: task[:id])
+          fail_task(task, :generation_error)
         end
 
-        def apply_task_result(task, result, counters, artifacts)
-          if result[:success]
-            task[:status]        = :completed
-            task[:generation_id] = result[:generation_id]
-            task[:file_path]     = result[:file_path]
-            artifacts << result
-            counters[:completed] += 1
-          else
-            task[:status] = :failed
-            task[:reason] = result[:reason]
-            counters[:failed] += 1
-          end
+        def fail_task(task, reason)
+          task.merge!(status: :failed, reason: reason)
         end
 
-        def build_develop_context(ctx, counters, artifacts)
-          {
-            tasks_completed: counters[:completed],
-            tasks_failed:    counters[:failed],
-            strategy:        :codegen,
-            spec_title:      ctx.dig(:discover, :title) || 'unknown',
-            spec_length:     (ctx[:raw_spec] || '').length,
-            artifacts:       artifacts.map do |a|
-              { generation_id: a[:generation_id], tier: a[:tier], file_path: a[:file_path] }
-            end
-          }
+        def generated_artifact(result, artifacts)
+          id, path, spec = result.values_at(:generation_id, :file_path, :spec_path)
+          return unless id.is_a?(String) && !id.strip.empty? && artifact_file?(path)
+          return if artifacts.any? { |entry| entry[:generation_id] == id || ::File.identical?(entry[:file_path], path) }
+          return unless spec.nil? || artifact_file?(spec)
+
+          artifact = result.slice(:generation_id, :tier, :file_path, :spec_path)
+          artifact[:sha256] = ::Digest::SHA256.file(path).hexdigest
+          artifact[:spec_sha256] = ::Digest::SHA256.file(spec).hexdigest if spec
+          artifact
         end
 
-        def extract_requirements(parsed)
-          return [] unless parsed[:success]
+        def current_artifact?(artifact)
+          path, spec = artifact.values_at(:file_path, :spec_path)
+          return false unless artifact_file?(path) && artifact[:sha256] == ::Digest::SHA256.file(path).hexdigest
 
-          parsed[:sections]
-            .select { |s| s[:items]&.any? }
-            .flat_map { |s| s[:items] }
+          spec.nil? || (artifact_file?(spec) && artifact[:spec_sha256] == ::Digest::SHA256.file(spec).hexdigest)
+        end
+
+        def artifact_file?(path)
+          path.is_a?(String) && !path.include?("\0") && !::File.symlink?(path) && ::File.file?(path) && ::File.size(path).positive?
         end
 
         def state_file_path
-          File.join(@output_dir, 'pipeline_state.json')
+          ::File.join(@output_dir, 'pipeline_state.json')
         end
 
         def save_state
           ::FileUtils.mkdir_p(@output_dir)
-          File.write(state_file_path, json_dump(serialize_context(@context)))
-        rescue StandardError => e
-          log.warn "PipelineRunner#save_state failed: #{e.message}"
-          nil
+          ::File.write(state_file_path, json_dump(@context))
         end
 
         def load_state
-          return default_context unless File.exist?(state_file_path)
+          return default_context unless ::File.file?(state_file_path)
 
-          data = json_load(File.read(state_file_path))
-          data[:completed_stages] = (data[:completed_stages] || []).map(&:to_sym)
+          data = json_load(::File.read(state_file_path))
+          # State from the stub implementation cannot establish completion.
+          return default_context unless data.is_a?(Hash) && data[:schema_version] == STATE_VERSION
+
+          data[:completed_stages] = data[:completed_stages].map(&:to_sym)
           data[:current_stage] = data[:current_stage]&.to_sym
+          if (gate = data.dig(:deliver, :gate_result))
+            gate[:status] = gate[:status].to_sym
+            gate[:reason] = gate[:reason]&.to_sym
+            gate[:measured_dimensions] = gate[:measured_dimensions].map(&:to_sym)
+          end
           data
-        rescue StandardError => e
-          log.warn "PipelineRunner#load_state failed: #{e.message}"
+        rescue Legion::JSON::ParseError => e
+          handle_exception(e, level: :warn, operation: :load_state)
           default_context
         end
 
         def default_context
-          { completed_stages: [], current_stage: nil }
-        end
-
-        def serialize_context(ctx)
-          ctx.transform_keys(&:to_s).transform_values do |v|
-            case v
-            when Hash   then serialize_context(v)
-            when Array  then v.map do |e|
-              if e.is_a?(Hash)
-                serialize_context(e)
-              else
-                (e.is_a?(Symbol) ? e.to_s : e)
-              end
-            end
-            when Symbol then v.to_s
-            else v
-            end
-          end
-        end
-
-        def factory_settings
-          return {} unless defined?(Legion::Settings) && !Legion::Settings[:factory].nil?
-
-          Legion::Settings[:factory] || {}
-        rescue StandardError => e
-          log.debug "PipelineRunner#factory_settings failed: #{e.message}"
-          {}
+          { schema_version: STATE_VERSION, completed_stages: [], current_stage: nil }
         end
       end
     end

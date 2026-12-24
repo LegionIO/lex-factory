@@ -1,7 +1,10 @@
 # frozen_string_literal: true
 
 RSpec.describe 'End-to-end factory pipeline' do
-  let(:tmp_dir) { Dir.mktmpdir }
+  include_context 'local codegen artifacts'
+  include_context 'measured validator review'
+
+  let(:tmp_dir) { Dir.mktmpdir('factory-', 'tmp') }
   let(:spec_path) { File.join(tmp_dir, 'feature_spec.md') }
   let(:output_dir) { File.join(tmp_dir, 'output') }
 
@@ -37,9 +40,10 @@ RSpec.describe 'End-to-end factory pipeline' do
     result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(
       spec_path:  spec_path,
       output_dir: output_dir
-    )
+    ) { review }
 
     expect(result[:success]).to be true
+    expect(result[:gate_result][:scores]).to eq(completeness: 1.0, correctness: 0.75, quality: 1.0, security: nil)
     expect(result[:stages_completed]).to eq(4)
   end
 
@@ -78,17 +82,18 @@ RSpec.describe 'End-to-end factory pipeline' do
     expect(status[:completed_stages].size).to eq(4)
   end
 
-  it 'resumes without re-executing completed stages' do
+  it 'resumes generated work and independently measures each delivery' do
+    expect(codegen).to receive(:generate).exactly(7).times.and_call_original
     Legion::Extensions::Factory::Runners::Factory.run_pipeline(
       spec_path:  spec_path,
       output_dir: output_dir
     )
 
-    # Second run should detect all stages complete and return immediately
+    # Existing artifacts can be reviewed without new generation.
     result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(
       spec_path:  spec_path,
       output_dir: output_dir
-    )
+    ) { review }
     expect(result[:success]).to be true
     expect(result[:stages_completed]).to eq(4)
   end

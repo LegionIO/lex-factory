@@ -3,7 +3,7 @@
 require 'legion/extensions/factory/helpers/spec_parser'
 
 RSpec.describe Legion::Extensions::Factory::Helpers::SpecParser do
-  let(:tmp_dir) { Dir.mktmpdir }
+  let(:tmp_dir) { Dir.mktmpdir('factory-', 'tmp') }
   let(:spec_path) { File.join(tmp_dir, 'spec.md') }
 
   after { FileUtils.remove_entry(tmp_dir) }

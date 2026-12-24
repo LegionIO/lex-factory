@@ -3,6 +3,131 @@
 require 'legion/extensions/factory/helpers/quality_gate'
 
 RSpec.describe Legion::Extensions::Factory::Helpers::QualityGate do
+  describe '.measure' do
+    include_context 'measured validator review'
+
+    subject(:gate) { described_class.measure(tasks_completed: 2, tasks_total: 2, review_result: review) }
+
+    it 'uses task coverage, actual passing examples and measured lint with no credit for an absent scan' do
+      expect(gate).to include(pass: true, status: :passed, aggregate: 0.9028)
+      expect(gate[:scores]).to eq(completeness: 1.0, correctness: 0.75, quality: 1.0, security: nil)
+      expect(gate[:measured_dimensions]).to eq(%i[completeness correctness quality])
+    end
+
+    it 'uses the extension threshold without treating approval as an override' do
+      config = Legion::Extensions::Factory.settings.merge(satisfaction_threshold: 0.95)
+      allow(Legion::Extensions::Factory).to receive(:settings).and_return(config)
+      expect(gate).to include(pass: false, threshold: 0.95, reason: :below_threshold)
+    end
+
+    it 'uses the configured weights only for observed dimensions' do
+      config = Legion::Extensions::Factory.settings.merge(score_weights: { completeness: 1, correctness: 2, quality: 1, security: 100 })
+      allow(Legion::Extensions::Factory).to receive(:settings).and_return(config)
+      expect(gate).to include(pass: true, aggregate: 0.875)
+    end
+
+    it 'does not allow a score or verdict without checks to authorize delivery' do
+      review.delete(:checks)
+      expect(gate).to include(status: :unassessed, pass: false, aggregate: nil)
+    end
+
+    it 'does not pass on unverified checks at a low threshold' do
+      review[:status] = :unassessed
+      result = described_class.measure(tasks_completed: 2, tasks_total: 2, threshold: 0, review_result: review)
+      expect(result).to include(status: :unassessed, pass: false, aggregate: nil)
+    end
+
+    it 'distinguishes a failed validation from missing checks' do
+      review.merge!(success: false, verdict: 'rejected', status: :failed)
+      review[:checks][:rspec].merge!(status: :failed, success: false, exit_code: 1)
+      suite.merge!(failures: 1, passed: false)
+      review[:checks][:rubocop] = { status: :unassessed, success: false }
+      expect(gate).to include(status: :failed, pass: false, reason: :validation_failed)
+      expect(gate[:scores]).to include(correctness: 0.5, quality: nil)
+    end
+
+    it 'never passes an incomplete batch even if the weighted score clears the threshold' do
+      result = described_class.measure(tasks_completed: 9, tasks_total: 10, review_result: review)
+      expect(result[:aggregate]).to be > result[:threshold]
+      expect(result).to include(status: :failed, pass: false, reason: :incomplete_tasks)
+    end
+
+    it 'requires valid task counts' do
+      [[0, 0], [3, 2], [-1, 2], ['2', 2], [nil, 1]].each do |completed, total|
+        result = described_class.measure(tasks_completed: completed, tasks_total: total, review_result: review)
+        expect(result).to include(status: :unassessed, pass: false, aggregate: nil)
+      end
+    end
+
+    it 'rejects a failed check despite a contradictory approval' do
+      review[:checks][:rspec][:exit_code] = 1
+      expect(gate).to include(status: :failed, pass: false)
+    end
+
+    it 'requires a successful validation outcome' do
+      review[:success] = false
+      expect(gate).to include(status: :failed, pass: false)
+    end
+
+    it 'does not count an empty, pending-only or invalid report as measured correctness' do
+      [0, 1, -1, nil].each do |total|
+        suite[:examples] = total
+        result = described_class.measure(tasks_completed: 1, tasks_total: 1, review_result: review)
+        expect(result).to include(status: :unassessed, pass: false, aggregate: nil)
+        expect(result[:scores][:correctness]).to be_nil
+      end
+    end
+
+    it 'does not let an outside-example error hide behind a high pass rate' do
+      suite[:errors_outside_of_examples] = 1
+      expect(gate[:scores][:correctness]).to eq(0.0)
+      expect(gate).to include(pass: false)
+    end
+
+    it 'does not treat zero inspected files as clean lint' do
+      lint[:files] = 0
+      expect(gate).to include(status: :unassessed, pass: false, aggregate: nil)
+      expect(gate[:scores][:quality]).to be_nil
+    end
+
+    it 'does not score reported lint offenses as clean' do
+      lint[:offenses] = 1
+      expect(gate[:scores][:quality]).to eq(0.0)
+      expect(gate).to include(pass: false)
+    end
+
+    it 'honors an actual security failure independently of the aggregate' do
+      suite[:pending] = 0
+      review[:checks][:security] = { success: false, status: :failed, files_scanned: 2, findings: [{ line: 3 }], clean: false }
+      expect(gate[:scores][:security]).to eq(0.0)
+      expect(gate).to include(pass: false, status: :failed, aggregate: 0.9)
+    end
+
+    it 'includes a completed security scan' do
+      review[:checks][:security] = { success: true, status: :passed, files_scanned: 2, findings: [], clean: true }
+      expect(gate[:measured_dimensions]).to include(:security)
+      expect(gate[:scores][:security]).to eq(1.0)
+    end
+
+    it 'requires a nonempty scan when security was requested' do
+      review[:checks][:security] = { success: true, status: :passed, files_scanned: 0, findings: [], clean: true }
+      expect(gate).to include(pass: false, status: :unassessed)
+      expect(gate[:scores][:security]).to be_nil
+    end
+
+    it 'records counts without forwarding tool output, file names or review text' do
+      review[:issues] = ['review feedback']
+      review[:checks][:rspec][:stdout] = 'process output'
+      review[:checks][:security] = { success: false, status: :failed, files_scanned: 1, findings: [{ path: 'source.rb' }], clean: false }
+      expect(gate[:evidence]).to eq(
+        tasks_completed: 2, tasks_failed: 0, tasks_total: 2,
+        rspec: { examples: 4, failures: 0, pending: 1, errors_outside_of_examples: 0 },
+        rubocop: { files: 2, offenses: 0 },
+        security: { files_scanned: 1, findings: 1 }
+      )
+    end
+  end
+
   describe '.score' do
     it 'returns a passing score for good results' do
       result = described_class.score(
