@@ -28,6 +28,13 @@ RSpec.describe Legion::Extensions::Factory::Runners::Factory do
       expect(result[:stages_completed]).to eq(4)
     end
 
+    it 'skips an unassessed tracked delivery and preserves the stored reason' do
+      result = described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, task_id: 22)
+      expect(result).to include(success: false, status: 'task.skipped')
+      expect(result[:gate_result]).to include(status: :unassessed, pass: false, aggregate: nil, reason: :codegen_unavailable)
+      expect(described_class.pipeline_status(output_dir: tmp_dir)[:gate_result]).to eq(result[:gate_result])
+    end
+
     context 'with Codegen loaded' do
       include_context 'local codegen artifacts'
       include_context 'measured validator review'
@@ -47,6 +54,17 @@ RSpec.describe Legion::Extensions::Factory::Runners::Factory do
                                               tasks_completed: 42, tasks_total: 42, threshold: 0)
         expect(result).to include(success: false, status: :unassessed)
         expect(result[:gate_result]).to include(pass: false, aggregate: nil, reason: :missing_checks)
+      end
+
+      it 'distinguishes a withheld assessment from measured failure on the same tracked artifacts' do
+        args = { spec_path: spec_path, output_dir: tmp_dir, task_id: 23 }
+        held = described_class.run_pipeline(**args) { review.merge(status: :unassessed, success: false, verdict: 'rejected') }
+        expect(held).to include(success: false, status: 'task.skipped')
+        expect(held[:gate_result]).to include(status: :unassessed, reason: :validation_unassessed, aggregate: nil)
+
+        rejected = described_class.run_pipeline(**args) { review.merge(status: :failed, success: false, verdict: 'rejected') }
+        expect(rejected).to include(success: false, status: :failed)
+        expect(rejected[:gate_result]).to include(status: :failed, reason: :validation_failed)
       end
     end
 

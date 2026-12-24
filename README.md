@@ -23,6 +23,8 @@ status = factory.pipeline_status(output_dir: 'tmp/factory')
 
 `result[:success]` is true only on passing delivery. Finishing all four stages can still yield `:failed` or `:unassessed`. Without a review, generated files are available for inspection and the gate remains unassessed. The status call reports whether reading the saved state succeeded. Its `:gate_result` describes the last delivery.
 
+When the job engine supplies a `task_id`, an unassessed delivery returns `status: 'task.skipped'` so missing evidence earns no credit or penalty. The standalone call keeps `status: :unassessed`. In both cases `result[:gate_result][:status]` stays `:unassessed`, with the reason preserved. Measured failures remain failures.
+
 ## Measuring a review
 
 A trusted Ruby caller can supply a block. It receives an artifact list with task IDs, generation IDs, paths and SHA-256 digests. Return the review for those exact artifacts from `Legion::Extensions::Validator::Helpers::QualityGate.measure(verification:)` or from Validator's `work_item[:pipeline][:review_result]`. Use only previously reviewed projects and checks approved for local execution. Request fields such as `review_result` and `threshold` cannot approve a delivery.

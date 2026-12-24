@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.6] - 2026-12-24
+
+### Fixed
+- Report tracked, unassessed deliveries as `task.skipped` to the job engine. Keep the original gate status and reason in the saved state and standalone response.
+
 ## [0.1.5] - 2026-12-24
 
 ### Changed

@@ -22,7 +22,7 @@ module Legion
                        remote_invocable: false, mcp_exposed: false,
                        inputs: { spec_path: { type: :string, required: true }, output_dir: { type: :string, required: false } },
                        outputs: {
-                         success: { type: :boolean }, status: { type: :symbol }, gate_result: { type: :hash },
+                         success: { type: :boolean }, status: { type: %i[symbol string] }, gate_result: { type: :hash },
                          stages_completed: { type: :integer }, output_dir: { type: :string },
                          error: { type: :string }, last_stage: { type: :symbol }
                        }
@@ -38,10 +38,13 @@ module Legion
                        }
           end
 
-          def run_pipeline(spec_path:, output_dir: nil, **, &review)
+          def run_pipeline(spec_path:, output_dir: nil, task_id: nil, **, &review)
             return { success: false, error: 'spec file not found' } unless ::File.file?(spec_path)
 
-            with_pipeline(spec_path: spec_path, output_dir: output_dir, operation: :run_pipeline) { |runner| runner.run(&review) }
+            result = with_pipeline(spec_path: spec_path, output_dir: output_dir, operation: :run_pipeline) { |runner| runner.run(&review) }
+            # Keep the gate's business decision intact. A tracked delivery with
+            # no assessment supplies neither a success nor a failure to Synapse.
+            task_id && result[:status] == :unassessed ? result.merge(status: 'task.skipped') : result
           end
 
           def pipeline_status(output_dir:, **)
