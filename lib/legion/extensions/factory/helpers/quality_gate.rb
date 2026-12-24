@@ -26,7 +26,8 @@ module Legion
           def measure(tasks_completed:, tasks_total:, review_result: nil, tasks_failed: 0,
                       threshold: Legion::Extensions::Factory.settings[:satisfaction_threshold], **)
             review = review_result.is_a?(Hash) ? review_result : {}
-            checks = review[:checks].is_a?(Hash) ? review[:checks] : {}
+            observed = review[:checks].is_a?(Hash) ? review[:checks] : {}
+            checks = eligible_checks(review: review, checks: observed)
             scores = {
               completeness: completion_ratio(tasks_completed, tasks_total, tasks_failed),
               correctness:  pass_rate(checks[:rspec]),
@@ -39,7 +40,20 @@ module Legion
             result[:aggregate] = nil if status == :unassessed
             counts = { tasks_completed: tasks_completed, tasks_failed: tasks_failed, tasks_total: tasks_total }
             result.merge(pass: status == :passed, status: status, reason: reason, measured_dimensions: scores.compact.keys,
-                         evidence: counts.merge(check_counts(checks)))
+                         evidence: counts.merge(check_counts(observed)))
+          end
+
+          def eligible_checks(review:, checks:)
+            return checks unless review[:status] == :passed
+
+            records = [review, *checks.values]
+            return {} unless records.all? { |entry| entry.is_a?(Hash) && entry.values_at(:error, :timeout, :truncated, :skipped, :skip_reason).none? }
+            return checks if failed_check?(checks)
+            return {} unless records.all? { |entry| Array(entry[:issues]).empty? && Array(entry[:merged_feedback]).empty? }
+            return checks unless checks.key?(:review)
+
+            reviewers = checks.dig(:review, :reviewers)
+            reviewers.is_a?(Integer) && reviewers.positive? ? checks : {}
           end
 
           # Persist only the measured counts, never free-form review text or process output.
@@ -58,13 +72,18 @@ module Legion
           end
 
           def weighted_score(scores:, threshold:)
-            weights = Legion::Extensions::Factory.settings[:score_weights].slice(*scores.compact.keys)
+            weights = Legion::Extensions::Factory.settings[:score_weights].slice(*scores.compact.keys).transform_values(&:rationalize)
             total = weights.values.sum
-            aggregate = weights.sum { |dimension, weight| scores[dimension] * weight }.fdiv(total) if total.positive?
+            aggregate = weights.sum { |dimension, weight| scores.fetch(dimension).rationalize * weight }.fdiv(total) if total.positive?
+
+            # Keep an exact tie and never display a rounded approval for a failing score.
+            passed = !aggregate.nil? && aggregate >= threshold
+            display = aggregate&.round(4)
+            display = aggregate if aggregate && passed != (display >= threshold)
 
             {
-              pass:      !aggregate.nil? && aggregate >= threshold,
-              aggregate: aggregate&.round(4),
+              pass:      passed,
+              aggregate: display,
               threshold: threshold,
               scores:    scores
             }
@@ -74,16 +93,27 @@ module Legion
             scores = result[:scores]
             return %i[unassessed no_tasks] if scores[:completeness].nil?
             return %i[failed generation_failed] if tasks_failed.positive?
+            return %i[failed validation_failed] if review[:status] == :failed && failed_check?(checks) && scores.except(:completeness).compact.any?
+            return %i[unassessed missing_checks] unless checks_measured?(checks: checks, scores: scores)
             return %i[failed validation_failed] if review[:status] == :failed
-            return %i[unassessed missing_checks] if scores[:correctness].nil? || scores[:quality].nil?
-            return %i[unassessed missing_checks] if checks.key?(:security) && scores[:security].nil?
             return %i[unassessed validation_unassessed] unless review[:status] == :passed
             return %i[failed incomplete_tasks] unless complete
             return %i[failed validation_failed] unless review[:success] == true && review[:verdict] == 'approved'
             return %i[failed validation_failed] unless checks_passed?(checks)
+            return %i[unassessed no_weighted_checks] if result[:aggregate].nil?
             return %i[failed below_threshold] unless result[:pass]
 
             [:passed, nil]
+          end
+
+          def checks_measured?(checks:, scores:)
+            return false if scores[:correctness].nil? || scores[:quality].nil?
+
+            !checks.key?(:security) || !scores[:security].nil?
+          end
+
+          def failed_check?(checks)
+            checks.values.any? { |check| check in { status: :failed, success: false } }
           end
 
           def checks_passed?(checks)
@@ -107,8 +137,9 @@ module Legion
             case check
             in { status: :passed | :failed, parsed: { examples: Integer => total, failures: Integer => failures,
                                                      pending: Integer => pending, errors_outside_of_examples: Integer => errors } }
-              return if failures.negative? || pending.negative? || pending >= total || errors.negative?
+              return if [total, failures, pending, errors].any?(&:negative?) || failures + pending > total
               return 0.0 if errors.positive?
+              return if pending == total
 
               completion_ratio(total - failures - pending, total)
             else
@@ -141,8 +172,8 @@ module Legion
             value.to_f.clamp(0.0, 1.0)
           end
 
-          private_class_method :weighted_score, :check_counts, :assessment, :checks_passed?, :completion_ratio, :pass_rate, :lint_quality, :security_score,
-                               :clamp
+          private_class_method :weighted_score, :eligible_checks, :check_counts, :assessment, :checks_measured?, :checks_passed?, :failed_check?,
+                               :completion_ratio, :pass_rate, :lint_quality, :security_score, :clamp
         end
       end
     end

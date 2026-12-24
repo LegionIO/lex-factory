@@ -48,6 +48,10 @@ To assess a separate project with an existing trusted Validator result, call `Le
 
 The gate requires a nonempty, complete task set, approved validation, executed examples and clean lint. It honors any additional checks Validator requested. An omitted scan has a `nil` score and contributes no weight. The gate normalizes the weights of measured dimensions. Inspect `:status`, `:pass`, `:reason`, `:scores`, `:measured_dimensions` and `:evidence`. An unassessed gate has a `nil` aggregate.
 
+An exact tie meets the threshold. The aggregate normally uses four decimal places. It carries more digits when rounding would put the score on the wrong side of the threshold. If every measured dimension has zero weight, the gate stays unassessed with `:no_weighted_checks`.
+
+An approval with missing reviewers, outstanding issues or interrupted checks cannot authorize delivery. Confirmed check failures still count when another check did not run. For example, an RSpec error before the first example is a failure even when lint never started.
+
 Use a separate output directory per specification. Factory saves progress in `pipeline_state.json`. New runs can reuse generated artifacts for an unchanged specification. Each delivery needs a fresh review. Older state from releases with simulated completion is ignored.
 
 ## Configuration

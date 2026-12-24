@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.7] - 2026-12-24
+
+### Fixed
+- Honor exact ties at the delivery threshold and retain extra score precision when rounding would contradict the decision.
+- Withhold delivery on interrupted or incomplete approvals. Keep genuine failures, including errors outside examples, distinct from missing evidence or absent scoring weight.
+
 ## [0.1.6] - 2026-12-24
 
 ### Fixed
