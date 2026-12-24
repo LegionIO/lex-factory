@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.8] - 2026-12-24
+
+### Fixed
+- Resume transient Codegen failures on an explicit later run within the configured retry budget. Keep successful files, digests and previous attempts through restarts.
+- Signal `task.skipped` for a retained failure when no new generation failed. A genuine second failure still reaches Learning.
+- Save checkpoints atomically around generation. A concurrent call for the same output directory returns immediately without starting duplicate work.
+
 ## [0.1.7] - 2026-12-24
 
 ### Fixed

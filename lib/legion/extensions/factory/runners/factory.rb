@@ -41,10 +41,13 @@ module Legion
           def run_pipeline(spec_path:, output_dir: nil, task_id: nil, **, &review)
             return { success: false, error: 'spec file not found' } unless ::File.file?(spec_path)
 
-            result = with_pipeline(spec_path: spec_path, output_dir: output_dir, operation: :run_pipeline) { |runner| runner.run(&review) }
-            # Keep the gate's business decision intact. A tracked delivery with
-            # no assessment supplies neither a success nor a failure to Synapse.
-            task_id && result[:status] == :unassessed ? result.merge(status: 'task.skipped') : result
+            result = with_pipeline(spec_path: spec_path, output_dir: output_dir, operation: :run_pipeline) do |runner|
+              runner.run(task_id: task_id, &review)
+            end
+            # A retained generation failure is not a second observation.
+            gate = result[:gate_result]
+            reused = gate && gate[:reason] == :generation_failed && gate.dig(:evidence, :generation_failures).zero?
+            task_id && (result[:status] == :unassessed || reused) ? result.merge(status: 'task.skipped') : result
           end
 
           def pipeline_status(output_dir:, **)

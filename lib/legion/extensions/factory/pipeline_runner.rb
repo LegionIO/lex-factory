@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
+require 'concurrent/map'
 require 'digest'
 require 'fileutils'
+require 'tempfile'
 require 'timeout'
 require 'legion/json'
 require 'legion/logging'
@@ -16,6 +18,8 @@ module Legion
         include Legion::Logging::Helper
 
         STATE_VERSION = 1
+        ACTIVE_OUTPUTS = Concurrent::Map.new
+        private_constant :ACTIVE_OUTPUTS
 
         attr_reader :spec_path, :output_dir
 
@@ -25,10 +29,20 @@ module Legion
           @output_dir  = output_dir || config[:output_dir]
           @threshold   = threshold || config[:satisfaction_threshold]
           @max_retries = max_retries || config[:max_retries_per_stage]
-          @context     = load_state
+          @context     = default_context
         end
 
-        def run(**, &)
+        def run(task_id: nil, **, &)
+          ::FileUtils.mkdir_p(@output_dir)
+          directory = ::File.realpath(@output_dir)
+          # Never queue a second run behind a generator or review in this process.
+          token = ::Object.new
+          return busy if ACTIVE_OUTPUTS.put_if_absent(directory, token)
+
+          @context = load_state
+          @task_id = task_id
+          @generation_attempts = 0
+          @generation_failures = 0
           prepare_run
           Legion::Extensions::Factory::Helpers::Constants::STAGES.each do |stage|
             next if @context[:completed_stages].include?(stage)
@@ -52,26 +66,37 @@ module Legion
         rescue IOError, SystemCallError, Timeout::Error => e
           handle_exception(e, level: :error, operation: :run_pipeline, stage: @context[:current_stage])
           { success: false, error: e.message, last_stage: @context[:current_stage] }
+        ensure
+          ACTIVE_OUTPUTS.delete_pair(directory, token) if token
         end
 
         def status(**)
+          state = load_state
           {
-            spec_path:        @context.dig(:spec, :file_path) || @spec_path,
+            spec_path:        state.dig(:spec, :file_path) || @spec_path,
             output_dir:       @output_dir,
-            current_stage:    @context[:current_stage],
-            completed_stages: @context[:completed_stages],
-            gate_result:      @context.dig(:deliver, :gate_result)
+            current_stage:    state[:current_stage],
+            completed_stages: state[:completed_stages],
+            gate_result:      state.dig(:deliver, :gate_result)
           }
         end
 
         private
+
+        def busy
+          gate = Legion::Extensions::Factory::Helpers::QualityGate.measure(tasks_completed: 0, tasks_total: 0, threshold: @threshold)
+          gate[:reason] = :already_running
+          gate[:evidence].merge!(generation_attempts: 0, generation_failures: 0)
+          { success: false, status: :unassessed, gate_result: gate, stages_completed: 0, output_dir: @output_dir }
+        end
 
         def prepare_run
           @context = default_context if @context[:spec] && (@context.dig(:spec, :file_path) != @spec_path || @context[:raw_spec] != ::File.read(@spec_path))
           # A saved score is historical, never proof for the next delivery.
           @context[:completed_stages].delete(:deliver)
           @context.delete(:deliver)
-          @context[:completed_stages].delete(:develop) if @context.dig(:develop, :strategy).to_s == 'unavailable'
+          tasks = @context.dig(:define, :tasks) || []
+          @context[:completed_stages].delete(:develop) if tasks.any? { |task| task[:status].to_s != 'completed' }
         end
 
         def stage_discover(ctx)
@@ -98,17 +123,70 @@ module Legion
 
         def stage_develop(ctx)
           tasks = ctx[:define][:tasks]
-          artifacts = []
+          artifacts = ctx.dig(:develop, :artifacts) || []
           available = codegen_available?
-          tasks.each { |task| run_codegen_task(task, artifacts) } if available
           ctx[:develop] = {
             tasks_completed: artifacts.size,
-            tasks_failed:    tasks.count { |task| task[:status] == :failed },
+            tasks_failed:    tasks.count { |task| task[:status].to_s == 'failed' },
             strategy:        available ? :codegen : :unavailable,
             spec_title:      ctx[:discover][:title],
             spec_length:     ctx[:raw_spec].length,
             artifacts:       artifacts
           }
+          tasks.each { |task| restore_attempt(task: task) }
+          return unless available && artifacts.all? { |artifact| current_artifact?(artifact) }
+
+          tasks.each do |task|
+            next unless ready_to_generate?(task: task)
+
+            attempt_generation(task: task, artifacts: artifacts)
+          end
+          artifacts.sort_by! { |artifact| artifact[:task_id] }
+        end
+
+        def restore_attempt(task:)
+          case task[:status].to_s
+          when 'started'
+            task[:status] = :interrupted
+            task[:attempts].last[:status] = :interrupted
+          when 'failed'
+            # An earlier checkpoint without attempt history spent its initial call.
+            task[:attempts] ||= [task.slice(:status, :reason)]
+          end
+        end
+
+        def ready_to_generate?(task:)
+          state = task[:status].to_s
+          return true if state == 'pending'
+          return false unless %w[failed interrupted].include?(state)
+          return false if state == 'failed' && !%w[llm_unavailable llm_empty_response generation_failed generation_error].include?(task[:reason].to_s)
+
+          attempts = task[:attempts]
+          return false unless @max_retries.is_a?(Integer) && attempts.size.between?(1, @max_retries)
+
+          @task_id.nil? || attempts.none? { |row| row[:task_id].to_s == @task_id.to_s }
+        end
+
+        def attempt_generation(task:, artifacts:)
+          history = task[:attempts] ||= []
+          task.delete(:reason)
+          task[:status] = :started
+          # Claim the attempt before calling Codegen. An interruption must still spend that call.
+          history << { task_id: @task_id, status: :started }.compact
+          checkpoint
+          @generation_attempts += 1
+          log.debug { "operation=factory_generation task_id=#{@task_id} requirement=#{task[:id]} attempt=#{history.size}" }
+          run_codegen_task(task, artifacts)
+          history.last.merge!(task.slice(:status, :reason))
+          @generation_failures += 1 if task[:status] == :failed
+          checkpoint
+        end
+
+        def checkpoint
+          stage = @context[:develop]
+          stage[:tasks_completed] = stage[:artifacts].size
+          stage[:tasks_failed] = @context[:define][:tasks].count { |task| task[:status].to_s == 'failed' }
+          save_state
         end
 
         def stage_deliver(ctx)
@@ -131,7 +209,11 @@ module Legion
             threshold:       @threshold
           )
           gate[:reason] = :artifact_changed if changed.positive?
-          gate[:reason] = :codegen_unavailable if total.positive? && development[:strategy].to_s == 'unavailable'
+          gate[:evidence].merge!(generation_attempts: @generation_attempts, generation_failures: @generation_failures)
+          if gate[:status] == :unassessed
+            gate[:reason] = :codegen_unavailable if total.positive? && development[:strategy].to_s == 'unavailable'
+            gate[:reason] = :generation_interrupted if ctx[:define][:tasks].any? { |task| task[:status].to_s == 'interrupted' }
+          end
 
           ctx[:deliver] = {
             gate_result: gate,
@@ -149,9 +231,9 @@ module Legion
           result = Legion::Extensions::Codegen::Runners::FromGap.generate(
             gap: { id: task[:id], type: :runner_method, intent: task[:requirement] }
           )
-          return fail_task(task, :invalid_response) unless result.is_a?(Hash)
-          return fail_task(task, result[:reason] || :generation_failed) unless result[:success] == true
+          return fail_task(task, :invalid_response) unless result.is_a?(Hash) && [true, false].include?(result[:success])
           return fail_task(task, :invalid_response) if result.key?(:gap_id) && result[:gap_id] != task[:id]
+          return fail_task(task, result[:reason] || :generation_failed) unless result[:success]
 
           artifact = generated_artifact(result, artifacts)
           return fail_task(task, :invalid_artifact) unless artifact
@@ -195,8 +277,11 @@ module Legion
         end
 
         def save_state
-          ::FileUtils.mkdir_p(@output_dir)
-          ::File.write(state_file_path, json_dump(@context))
+          ::Tempfile.create('.pipeline_state', @output_dir) do |file|
+            file.write(json_dump(@context))
+            file.close
+            ::File.rename(file.path, state_file_path)
+          end
         end
 
         def load_state

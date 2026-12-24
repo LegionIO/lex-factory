@@ -65,6 +65,118 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
       expect(state.dig(:deliver, :gate_result, :scores, :correctness)).to be_nil
     end
 
+    it 'retries only a transient failure on the next run and preserves successful output in task order' do
+      File.write(spec_path, "# Test\n## Requirements\n- First\n- Second\n")
+      calls = []
+      allow(codegen).to receive(:generate).and_wrap_original do |original, gap:|
+        calls << gap[:id]
+        next { success: false, reason: :llm_unavailable } if calls.one?
+
+        original.call(gap: gap)
+      end
+
+      expect(runner.run[:status]).to eq(:failed)
+      saved = Legion::JSON.load(File.read(state_path))
+      previous = saved.dig(:develop, :artifacts, 0)
+      expect(previous[:task_id]).to eq(2)
+
+      resumed = described_class.new(spec_path: spec_path, output_dir: tmp_dir)
+      result = resumed.run do |artifacts:|
+        expect(artifacts.map { |artifact| artifact[:task_id] }).to eq([1, 2])
+        expect(artifacts.last[:sha256]).to eq(previous[:sha256])
+        review
+      end
+      expect(calls).to eq([1, 2, 1])
+      expect(result).to include(success: true, status: :passed)
+      expect(state.dig(:develop, :tasks_failed)).to eq(0)
+      task = state.dig(:define, :tasks, 0)
+      expect(task).not_to have_key(:reason)
+      expect(task[:attempts]).to eq([{ status: 'failed', reason: 'llm_unavailable' }, { status: 'completed' }])
+    end
+
+    it 'resumes an older recorded failure without a new retry allowance' do
+      expect(codegen).to receive(:generate).twice.and_return(success: false, reason: :llm_empty_response)
+      expect(runner.run[:status]).to eq(:failed)
+      legacy = Legion::JSON.load(File.read(state_path))
+      legacy.dig(:define, :tasks, 0).delete(:attempts)
+      File.write(state_path, Legion::JSON.dump(legacy))
+
+      2.times do
+        resumed = described_class.new(spec_path: spec_path, output_dir: tmp_dir, max_retries: 1)
+        expect(resumed.run[:status]).to eq(:failed)
+      end
+      expect(state.dig(:define, :tasks, 0, :attempts)).to eq(Array.new(2, { status: 'failed', reason: 'llm_empty_response' }))
+    end
+
+    it 'retains the previous checkpoint when writing the next one fails' do
+      allow(codegen).to receive(:generate).and_return(success: false, reason: :generation_failed)
+      expect(runner.run[:status]).to eq(:failed)
+      previous = File.read(state_path)
+      allow(File).to receive(:rename).and_raise(IOError, 'checkpoint unavailable')
+      result = described_class.new(spec_path: spec_path, output_dir: tmp_dir).run
+      expect(result).to include(success: false, error: 'checkpoint unavailable')
+      expect(File.read(state_path)).to eq(previous)
+      expect(codegen).to have_received(:generate).once
+    end
+
+    it 'keeps the first artifact through an interruption and requires a fresh attempt for the unfinished task' do
+      File.write(spec_path, "# Test\n## Requirements\n- First\n- Second\n")
+      calls = []
+      allow(codegen).to receive(:generate).and_wrap_original do |original, gap:|
+        calls << gap[:id]
+        raise Interrupt if calls.length == 2
+
+        original.call(gap: gap)
+      end
+      expect { runner.run(task_id: 91) }.to raise_error(Interrupt)
+      hold = described_class.new(spec_path: spec_path, output_dir: tmp_dir).run(task_id: 91)
+      expect(hold[:gate_result]).to include(status: :unassessed, reason: :generation_interrupted)
+      expect(calls).to eq([1, 2])
+
+      resumed = described_class.new(spec_path: spec_path, output_dir: tmp_dir)
+      expect(resumed.run(task_id: 92) { review }[:status]).to eq(:passed)
+      expect(calls).to eq([1, 2, 2])
+      expect(state.dig(:define, :tasks, 1, :attempts).map { |row| row[:status] }).to eq(%w[interrupted completed])
+    end
+
+    it 'does not generate against a changed artifact when another task is eligible for retry' do
+      File.write(spec_path, "# Test\n## Requirements\n- First\n- Second\n")
+      allow(codegen).to receive(:generate).and_wrap_original do |original, gap:|
+        next { success: false, reason: :generation_failed } if gap[:id] == 2
+
+        original.call(gap: gap)
+      end
+      expect(runner.run[:status]).to eq(:failed)
+      File.write(state.dig(:develop, :artifacts, 0, :file_path), 'changed')
+      resumed = described_class.new(spec_path: spec_path, output_dir: tmp_dir)
+      expect(resumed.run[:gate_result]).to include(status: :failed, reason: :artifact_changed)
+      expect(codegen).to have_received(:generate).twice
+    end
+
+    it 'rechecks saved state when two clients were initialized before a failed generation' do
+      earlier = described_class.new(spec_path: spec_path, output_dir: tmp_dir)
+      expect(codegen).to receive(:generate).once.and_return(success: false, reason: :llm_unavailable)
+      expect(runner.run(task_id: 13)[:status]).to eq(:failed)
+      replay = earlier.run(task_id: '13')
+      expect(replay.dig(:gate_result, :evidence)).to include(generation_attempts: 0, generation_failures: 0)
+    end
+
+    it 'retains an interruption as unassessed if the retry limit is zero' do
+      expect(codegen).to receive(:generate).once.and_raise(Interrupt)
+      expect { runner.run(task_id: 71) }.to raise_error(Interrupt)
+      resumed = described_class.new(spec_path: spec_path, output_dir: tmp_dir, max_retries: 0)
+      expect(resumed.run(task_id: 72)[:gate_result]).to include(status: :unassessed, reason: :generation_interrupted)
+      expect(state.dig(:define, :tasks, 0, :attempts)).to eq([{ task_id: 71, status: 'interrupted' }])
+    end
+
+    [{}, { success: 'true' }, { success: false, gap_id: 90, reason: :llm_unavailable }].each do |response|
+      it "does not retry a malformed or unrelated response #{response.inspect}" do
+        expect(codegen).to receive(:generate).once.and_return(response)
+        2.times { expect(runner.run[:status]).to eq(:failed) }
+        expect(state.dig(:define, :tasks, 0, :reason)).to eq('invalid_response')
+      end
+    end
+
     it 'blocks failed generation even when a passed review is offered' do
       allow(codegen).to receive(:generate).and_return(success: false, reason: :llm_unavailable)
       result = runner.run { raise 'no reviewed artifact expected' }

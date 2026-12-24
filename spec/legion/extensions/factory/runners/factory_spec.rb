@@ -49,6 +49,74 @@ RSpec.describe Legion::Extensions::Factory::Runners::Factory do
         expect(described_class.pipeline_status(output_dir: tmp_dir)[:gate_result]).to eq(result[:gate_result])
       end
 
+      it 'charges only genuine generation failures across task replays and budget exhaustion' do
+        File.write(spec_path, "# Test\n## Requirements\n- First\n")
+        expect(codegen).to receive(:generate).exactly(3).times.and_return(success: false, reason: :llm_unavailable)
+        args = { spec_path: spec_path, output_dir: tmp_dir, max_retries: 20 }
+        Legion::Settings.with_overlay(extensions: { factory: { max_retries_per_stage: 2 } }) do
+          events = [21, 21, 22, 21, 22, 23, 24].map { |task_id| described_class.run_pipeline(**args, task_id: task_id) }
+          expect(events.map { |row| row[:status] }).to eq([:failed, 'task.skipped', :failed, 'task.skipped', 'task.skipped', :failed, 'task.skipped'])
+          expect(events.map { |row| row.dig(:gate_result, :evidence, :generation_attempts) }).to eq([1, 0, 1, 0, 0, 1, 0])
+          expect(events.map { |row| row[:gate_result] }).to all(include(status: :failed, reason: :generation_failed))
+        end
+      end
+
+      it 'holds a previous generation failure when retries are disabled' do
+        File.write(spec_path, "# Test\n## Requirements\n- First\n")
+        expect(codegen).to receive(:generate).once.and_return(success: false, reason: :generation_error)
+        Legion::Settings.with_overlay(extensions: { factory: { max_retries_per_stage: 0 } }) do
+          expect(described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, task_id: 1)[:status]).to eq(:failed)
+          expect(described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, task_id: 2)[:status]).to eq('task.skipped')
+          expect(described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir)[:status]).to eq(:failed)
+        end
+      end
+
+      it 'does not repeat a terminal generator rejection' do
+        File.write(spec_path, "# Test\n## Requirements\n- First\n")
+        expect(codegen).to receive(:generate).once.and_return(success: false, reason: :invalid_artifact)
+        expect(described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, task_id: 14)[:status]).to eq(:failed)
+        repeated = described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, task_id: 15)
+        expect(repeated).to include(success: false, status: 'task.skipped')
+        expect(repeated[:gate_result]).to include(reason: :generation_failed, status: :failed)
+      end
+
+      it 'skips a busy output directory without blocking an independent one' do
+        File.write(spec_path, "# Test\n## Requirements\n- First\n")
+        calls = 0
+        overlapping = []
+        allow(codegen).to receive(:generate) do
+          calls += 1
+          if calls == 1
+            %w[. . other].each_with_index do |folder, index|
+              overlapping << described_class.run_pipeline(spec_path: spec_path, output_dir: File.join(tmp_dir, folder), task_id: 40 + index)
+            end
+          end
+          { success: false, reason: :llm_unavailable }
+        end
+
+        expect(described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, task_id: 30)[:status]).to eq(:failed)
+        expect(overlapping.map { |row| row[:status] }).to eq(['task.skipped', 'task.skipped', :failed])
+        expect(overlapping[0].dig(:gate_result, :reason)).to eq(:already_running)
+        expect(calls).to eq(2)
+      end
+
+      it 'does not count a retained terminal failure again after a different task succeeds' do
+        calls = []
+        allow(codegen).to receive(:generate).and_wrap_original do |original, gap:|
+          calls << gap[:id]
+          next { success: false, reason: :invalid_artifact } if gap[:id] == 1
+          next { success: false, reason: :llm_empty_response } if calls.length == 2
+
+          original.call(gap: gap)
+        end
+
+        expect(described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, task_id: 71)[:status]).to eq(:failed)
+        result = described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, task_id: 72)
+        expect(result[:status]).to eq('task.skipped')
+        expect(calls).to eq([1, 2, 2])
+        expect(result.dig(:gate_result, :evidence)).to include(tasks_completed: 1, tasks_failed: 1, generation_attempts: 1, generation_failures: 0)
+      end
+
       it 'ignores a claimed review, counts and threshold in the request payload' do
         result = described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, review_result: review,
                                               tasks_completed: 42, tasks_total: 42, threshold: 0)

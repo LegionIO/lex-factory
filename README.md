@@ -54,6 +54,18 @@ An approval with missing reviewers, outstanding issues or interrupted checks can
 
 Use a separate output directory per specification. Factory saves progress in `pipeline_state.json`. New runs can reuse generated artifacts for an unchanged specification. Each delivery needs a fresh review. Older state from releases with simulated completion is ignored.
 
+## Resume a failed generation
+
+Run the same specification again with the same output directory. Each invocation makes at most one call for each eligible requirement. There is no timer or automatic retry loop. The initial call and two retries are available by default. Set `extensions.factory.max_retries_per_stage` to `0` to disable retries.
+
+- A fresh run can retry `llm_unavailable`, `llm_empty_response`, `generation_failed` or `generation_error`. Malformed responses, mismatched tasks and invalid artifacts stay failed. Pending requirements wait for Codegen without spending attempts.
+- Factory saves each attempt in `pipeline_state.json` under `define.tasks[].attempts`. A call interrupted before its result was saved spends an attempt and remains unassessed. A fresh job can retry it within the same limit. A saved failure from an older release counts as the initial attempt.
+- Successful artifacts stay in task order. A change to the file or its companion spec blocks further generation and delivery. A full set of current files still requires a fresh review.
+
+For tracked work, use a fresh task ID for a new attempt. Replaying an earlier ID cannot spend another generation attempt on that requirement. The nested gate retains the historical decision. When no new generation failed, a retained failure returns `task.skipped` to the engine. The gate’s `:evidence` reports `:generation_attempts` and `:generation_failures` from the current invocation alongside the overall task counts.
+
+Use one process per output directory. Within one process, an overlapping run for that directory immediately returns an unassessed gate with `:already_running`. Other directories remain independent.
+
 ## Configuration
 
 Factory reads the native `extensions.factory` settings. Move any previous top-level `factory` options under `extensions`.
@@ -62,6 +74,7 @@ Factory reads the native `extensions.factory` settings. Move any previous top-le
 extensions:
   factory:
     satisfaction_threshold: 0.8
+    max_retries_per_stage: 2
     output_dir: tmp/factory
     score_weights:
       completeness: 0.35
