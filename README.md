@@ -48,6 +48,12 @@ To assess a separate project with an existing trusted Validator result, call `Le
 
 The gate requires a nonempty, complete task set, approved validation, executed examples and clean lint. It honors any additional checks Validator requested. An omitted scan has a `nil` score and contributes no weight. The gate normalizes the weights of measured dimensions. Inspect `:status`, `:pass`, `:reason`, `:scores`, `:measured_dimensions` and `:evidence`. An unassessed gate has a `nil` aggregate.
 
+Install Factory 0.1.9 or later before deploying Eval 0.3.27 with a required
+quality gate. For preflight reviews, `QualityGate.score` accepts `nil` for
+an unmeasured dimension. A measured zero retains its configured weight.
+If no observed dimension has positive weight the result has `aggregate: nil`
+and `pass: false`. Preflight scoring does not authorize delivery.
+
 An exact tie meets the threshold. The aggregate normally uses four decimal places. It carries more digits when rounding would put the score on the wrong side of the threshold. If every measured dimension has zero weight, the gate stays unassessed with `:no_weighted_checks`.
 
 An approval with missing reviewers, outstanding issues or interrupted checks cannot authorize delivery. Confirmed check failures still count when another check did not run. For example, an RSpec error before the first example is a failure even when lint never started.

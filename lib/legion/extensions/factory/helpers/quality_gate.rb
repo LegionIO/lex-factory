@@ -169,6 +169,8 @@ module Legion
           end
 
           def clamp(value)
+            return if value.nil?
+
             value.to_f.clamp(0.0, 1.0)
           end
 

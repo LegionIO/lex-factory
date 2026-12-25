@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.9] - 2026-12-24
+
+### Fixed
+- Keep missing dimensions unscored in `QualityGate.score`. Normalize over observed dimensions and retain measured zeroes. Pipeline delivery still requires a verified project review.
+
 ## [0.1.8] - 2026-12-24
 
 ### Fixed

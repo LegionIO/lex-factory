@@ -188,6 +188,28 @@ RSpec.describe Legion::Extensions::Factory::Helpers::QualityGate do
   end
 
   describe '.score' do
+    it 'normalizes against observed scores and keeps an actual zero in the denominator' do
+      missing = described_class.score(completeness: 1.0, correctness: nil, quality: 0.6, security: 1.0, threshold: 0.9)
+      expect(missing).to include(pass: false, aggregate: 0.8769, scores: { completeness: 1.0, correctness: nil, quality: 0.6, security: 1.0 })
+      zero = described_class.score(completeness: 1.0, correctness: 0.0, quality: 0.6, security: 1.0, threshold: 0.9)
+      expect(zero).to include(pass: false, aggregate: 0.57)
+    end
+
+    it 'does not award an empty score even with a zero threshold' do
+      result = described_class.score(completeness: nil, correctness: nil, quality: nil, security: nil, threshold: 0)
+      expect(result).to include(pass: false, aggregate: nil)
+    end
+
+    it 'honors configured weights and exact ties on a partial observation' do
+      weights = { completeness: 0, correctness: 8, quality: 3, security: 1 }
+      Legion::Settings.with_overlay(extensions: { factory: { score_weights: weights } }) do
+        result = described_class.score(completeness: 1.0, correctness: nil, quality: 0.6, security: 1.0, threshold: 0.7)
+        expect(result).to include(pass: true, aggregate: 0.7)
+        absent = described_class.score(completeness: 1.0, correctness: nil, quality: nil, security: nil)
+        expect(absent).to include(pass: false, aggregate: nil)
+      end
+    end
+
     it 'returns a passing score for good results' do
       result = described_class.score(
         completeness: 1.0,
