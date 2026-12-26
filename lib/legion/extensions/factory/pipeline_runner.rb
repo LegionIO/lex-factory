@@ -387,11 +387,14 @@ module Legion
 
           artifacts.filter_map do |artifact|
             path = artifact[:file_path]
-            next unless artifact_file?(path)
+            relative = artifact[:target_path] || ::File.basename(path.to_s)
+            next unless artifact_file?(path) && relative.is_a?(String) &&
+                        relative.match?(%r{\A(?:[\w.-]+/)*[\w.-]+\.rb\z})
 
-            target = ::File.join(workspace, ::File.basename(path))
+            target = ::File.join(workspace, relative)
+            ::FileUtils.mkdir_p(::File.dirname(target))
             ::FileUtils.cp(path, target)
-            ::File.basename(path)
+            relative
           end.uniq
         end
 
@@ -401,10 +404,34 @@ module Legion
             Legion::Extensions::Codegen::Runners::FromGap.respond_to?(:generate)
         end
 
+        def issue_codegen_gap(task:)
+          return unless @work_item.is_a?(Hash)
+
+          description = @work_item[:description].to_s
+          paths = description.scan(%r{`((?:lib|spec)/[^`]+\.rb)`}).flatten.uniq
+          root = ::File.join(Legion::Extensions::Factory.settings[:checkout_root].to_s,
+                             @work_item.dig(:repo, :name).to_s)
+          sources = paths.filter_map do |relative|
+            absolute = ::File.join(root, relative)
+            next unless ::File.file?(absolute)
+
+            { path: relative, source: ::File.read(absolute) }
+          end
+          return if sources.empty?
+
+          {
+            id: task[:id], type: :existing_file, intent: task[:requirement],
+            repro: description, target_sources: sources,
+            target_paths: sources.map { |entry| entry[:path] }
+          }
+        end
+
         def run_codegen_task(task, artifacts)
-          result = Legion::Extensions::Codegen::Runners::FromGap.generate(
-            gap: { id: task[:id], type: :runner_method, intent: task[:requirement] }
-          )
+          gap = issue_codegen_gap(task: task)
+          gap ||= { id: task[:id], type: :runner_method, intent: task[:requirement] } unless @work_item.is_a?(Hash)
+          return fail_task(task, :target_path_missing) unless gap
+
+          result = Legion::Extensions::Codegen::Runners::FromGap.generate(gap: gap)
           return fail_task(task, :invalid_response) unless result.is_a?(Hash) && [true, false].include?(result[:success])
           return fail_task(task, :invalid_response) if result.key?(:gap_id) && result[:gap_id] != task[:id]
           return fail_task(task, result[:reason] || :generation_failed) unless result[:success]

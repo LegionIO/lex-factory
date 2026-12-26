@@ -20,6 +20,21 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
     expect(runner.status).to include(current_stage: nil, completed_stages: [], gate_result: nil)
   end
 
+  it 'builds an existing-file proposal for issue work instead of a runner artifact' do
+    runner.instance_variable_set(
+      :@work_item,
+      {
+        repo:        { name: 'legion-data' },
+        description: 'Fix the startup path in `lib/legion/data.rb`.'
+      }
+    )
+
+    gap = runner.send(:issue_codegen_gap, task: { id: 1, requirement: 'Fix fresh Lite startup.' })
+
+    expect(gap).to include(type: :existing_file, target_paths: ['lib/legion/data.rb'])
+    expect(gap[:target_sources].first[:source]).to include('module Legion')
+  end
+
   it 'distinguishes finishing four stages from passing delivery' do
     result = runner.run
     expect(result).to include(success: false, status: :unassessed, stages_completed: 4)
