@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.12] - 2026-12-26
+
+### Fixed
+- Generate one existing-file proposal per reviewed issue target and reject mismatched output paths.
+- Allow hosts to retain proposals without checking out, reviewing or publishing code until issue-specific probes run.
+
 ## [0.1.11] - 2026-12-26
 
 ### Fixed

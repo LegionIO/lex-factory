@@ -210,7 +210,9 @@ module Legion
           artifacts = development[:artifacts]
           total = ctx[:define][:tasks].size
           current = artifacts.select { |artifact| current_artifact?(artifact) }
-          review, current = review_artifacts(current: current, total: total, review: review_block || host_review_proc)
+          # A host requiring an issue-specific probe must inspect proposals before any checkout or PR.
+          review_proc = review_block || host_review_proc unless Legion::Extensions::Factory.settings[:proposal_only] == true
+          review, current = review_artifacts(current: current, total: total, review: review_proc)
           changed = artifacts.size - current.size
           gate = delivery_gate(development: development, current: current, total: total, changed: changed, review: review)
           cleanup_prepared_workspace unless gate[:status] == :passed
@@ -473,6 +475,7 @@ module Legion
           return fail_task(task, :invalid_response) unless result.is_a?(Hash) && [true, false].include?(result[:success])
           return fail_task(task, :invalid_response) if result.key?(:gap_id) && result[:gap_id] != task[:id]
           return fail_task(task, result[:reason] || :generation_failed) unless result[:success]
+          return fail_task(task, :target_path_mismatch) if task[:target_path] && result[:target_path] != task[:target_path]
 
           artifact = generated_artifact(result, artifacts)
           return fail_task(task, :invalid_artifact) unless artifact

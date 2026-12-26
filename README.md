@@ -76,6 +76,10 @@ Use one process per output directory. Within one process, an overlapping run for
 
 Factory reads the native `extensions.factory` settings. Move any previous top-level `factory` options under `extensions`.
 
+For issue work, `manifest_dir` can point to reviewed `<repo>-<issue>.json` files. The `targets` array lists the existing Ruby files to edit, overriding paths parsed from the issue. For example, `legion-data-92.json` can include both the startup file and its regression spec even when the issue mentions only the startup file.
+
+Set `proposal_only: true` to retain generated artifacts in pipeline state without running review, touching a checkout or opening a PR. The gate stays unassessed for complete but unreviewed proposals. Run the issue-specific probe and review the diff before authorizing delivery.
+
 ```yaml
 extensions:
   factory:

@@ -13,7 +13,7 @@ RSpec.describe 'Factory issue delivery' do
       work_item_id: 'issue-42',
       source_ref:   'LegionIO/lex-exec#42',
       title:        'Fix sandbox timeout',
-      description:  'Add timeout configuration.',
+      description:  'Add timeout configuration. Update `lib/timeout.rb`.',
       repo:         { owner: 'LegionIO', name: 'lex-exec', default_branch: 'main' }
     }
   end
@@ -23,8 +23,9 @@ RSpec.describe 'Factory issue delivery' do
     Module.new do
       define_singleton_method(:generate) do |gap:|
         path = File.join(directory, "generated-#{gap[:id]}.rb")
-        File.write(path, "module Generated\nend\n")
-        { success: true, generation_id: "gen_#{gap[:id]}", tier: :simple, file_path: path }
+        source = gap.fetch(:target_sources).first
+        File.write(path, source.fetch(:source).sub('TIMEOUT = 1', 'TIMEOUT = 2'))
+        { success: true, generation_id: "gen_#{gap[:id]}", tier: :existing_file, file_path: path, target_path: source.fetch(:path) }
       end
     end
   end
@@ -62,6 +63,10 @@ RSpec.describe 'Factory issue delivery' do
       end
     end
     git = Module.new do
+      define_singleton_method(:diff) do |path:, files:|
+        changed = files.select { |file| File.read(File.join(path, file)) == "TIMEOUT = 2\n" }
+        { success: true, stdout: changed.join("\n") }
+      end
       define_singleton_method(:add) { |path:, files:| { success: true, path: path, files: files } }
       define_singleton_method(:commit) { |path:, message:| { success: true, path: path, message: message } }
       define_singleton_method(:status) { |path:| { success: true, path: path, stdout: '' } }
@@ -76,7 +81,8 @@ RSpec.describe 'Factory issue delivery' do
   end
 
   before do
-    FileUtils.mkdir_p(workspace)
+    FileUtils.mkdir_p(File.join(workspace, 'lib'))
+    File.write(File.join(workspace, 'lib/timeout.rb'), "TIMEOUT = 1\n")
     stub_const('Legion::Extensions::Codegen::Runners::FromGap', codegen)
     stub_const('Legion::Extensions::Github', github_surface)
     stub_const('Legion::Extensions::Exec', exec_surface)
@@ -96,6 +102,41 @@ RSpec.describe 'Factory issue delivery' do
     expect(result[:gate_result][:status]).to eq(:passed)
     expect(result[:pull_request]).to include(number: 7, url: 'https://github.com/LegionIO/lex-exec/pull/7')
     expect(pr_calls.size).to eq(1)
+    expect(File.read(File.join(workspace, 'lib/timeout.rb'))).to eq("TIMEOUT = 2\n")
+    expect(Dir.glob(File.join(workspace, '*.rb'))).to be_empty
+  end
+
+  it 'does not deliver a pathless issue as a root-level generated runner' do
+    result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(
+      work_item: work_item.merge(description: 'Add timeout configuration.'), task_id: 'task-42', output_dir: tmp_dir
+    ) { review }
+
+    expect(result[:gate_result][:status]).to eq(:failed)
+    expect(pr_calls).to be_empty
+  end
+
+  it 'retains the requested proposals without reviewing or publishing before an issue probe' do
+    Legion::Extensions::Factory.settings[:proposal_only] = true
+    result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(
+      work_item: work_item, task_id: 'task-42', output_dir: tmp_dir
+    ) { raise 'proposal-only runs may not authorize a delivery' }
+
+    expect(result[:gate_result]).to include(pass: false, status: :unassessed)
+    expect(File.read(File.join(workspace, 'lib/timeout.rb'))).to eq("TIMEOUT = 1\n")
+    expect(File.read(File.join(tmp_dir, 'generated-1.rb'))).to eq("TIMEOUT = 2\n")
+    expect(pr_calls).to be_empty
+  end
+
+  it 'rejects a generated file not addressed to the requested target before review' do
+    allow(codegen).to receive(:generate).and_wrap_original do |original, **args|
+      original.call(**args).merge(target_path: 'lib/wrong.rb')
+    end
+    result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(
+      work_item: work_item, task_id: 'task-42', output_dir: tmp_dir
+    ) { raise 'mismatched targets should not reach review' }
+
+    expect(result[:gate_result][:status]).to eq(:failed)
+    expect(pr_calls).to be_empty
   end
 
   it 'reuses the persisted pull request reference on a later delivery' do
