@@ -423,10 +423,18 @@ module Legion
         def issue_target_paths
           return unless @work_item.is_a?(Hash)
 
+          manifest_dir = Legion::Extensions::Factory.settings[:manifest_dir]
+          manifest_name = "#{@work_item[:source_ref].to_s.gsub(%r{\A[^/]+/}, '').tr('#', '-')}.json"
+          manifest_path = ::File.join(manifest_dir.to_s, manifest_name) if manifest_dir
+          if manifest_path && ::File.file?(manifest_path)
+            manifest = json_load(::File.read(manifest_path))
+            return manifest[:targets] if manifest.is_a?(Hash) && manifest[:targets].is_a?(Array)
+          end
+
           description = @work_item[:description].to_s
+
           candidates = description.scan(%r{(?:^|[\s`/(])((?:lib|spec)/[\w./-]+\.rb)(?::\d+)?}).flatten
           paths = candidates.map { |path| path.sub(/:\d+\z/, '') }
-          return if paths.empty? || paths.uniq.size != paths.size
 
           paths.grep(%r{\A(?:lib|spec)/[\w.-]+(?:/[\w.-]+)*\.rb\z})
         end
