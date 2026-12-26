@@ -341,5 +341,40 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
       expect(result[:success]).to be false
       expect(state.dig(:define, :task_count)).to eq(2)
     end
+  it 'loads a reviewed per-issue manifest and uses every manifest target' do
+    manifest_dir = Dir.mktmpdir('factory-manifests-', 'tmp')
+    targets = %w[lib/legion/data.rb lib/legion/data/migration.rb spec/legion/data_spec.rb]
+    manifest_path = File.join(manifest_dir, 'legion-data-92.json')
+    File.write(manifest_path, Legion::JSON.dump(
+      issue: 'LegionIO/legion-data#92',
+      targets: targets,
+      requirements: {
+        schema_initialization: targets.first(2),
+        fresh_lite_sqlite_regression: [targets.last]
+      }
+    ))
+    runner.instance_variable_set(
+      :@work_item,
+      {
+        source_ref: 'LegionIO/legion-data#92',
+        repo: { name: 'legion-data' },
+        description: 'Fix `lib/legion/data.rb` in the fresh Lite startup path.'
+      }
+    )
+
+    selected = Legion::Settings.with_overlay(extensions: { factory: { manifest_dir: manifest_dir } }) do
+      runner.send(:issue_target_paths)
+    end
+    expect(selected).to eq(targets)
+
+    context = { discover: { requirements: ['Fix the startup path.'] } }
+    Legion::Settings.with_overlay(extensions: { factory: { manifest_dir: manifest_dir } }) do
+      runner.send(:stage_define, context)
+    end
+    expect(context.dig(:define, :tasks).map { |task| task[:target_path] }).to eq(targets)
+  ensure
+    FileUtils.remove_entry(manifest_dir) if manifest_dir && File.directory?(manifest_dir)
+  end
+
   end
 end
