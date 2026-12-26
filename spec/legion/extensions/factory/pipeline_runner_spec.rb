@@ -29,7 +29,7 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
       }
     )
 
-    gap = runner.send(:issue_codegen_gap, task: { id: 1, requirement: 'Fix fresh Lite startup.' })
+    gap = runner.send(:issue_codegen_gap, task: { id: 1, target_path: 'lib/legion/data.rb', requirement: 'Fix fresh Lite startup.' })
 
     expect(gap).to include(type: :existing_file, target_paths: ['lib/legion/data.rb'])
     expect(gap[:target_sources].first[:source]).to include('module Legion')
@@ -67,8 +67,8 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
       { success: false, reason: :llm_unavailable }
     end
 
-    runner.send(:run_codegen_task, { id: 1, requirement: 'First' }, [])
-    runner.send(:run_codegen_task, { id: 2, requirement: 'Second' }, [])
+    runner.send(:run_codegen_task, { id: 1, target_path: 'lib/legion/data.rb', requirement: 'First' }, [])
+    runner.send(:run_codegen_task, { id: 2, target_path: 'lib/legion/data/connection.rb', requirement: 'Second' }, [])
 
     expect(gaps.map { |gap| gap[:target_paths].first }).to eq(
       ['lib/legion/data.rb', 'lib/legion/data/connection.rb']

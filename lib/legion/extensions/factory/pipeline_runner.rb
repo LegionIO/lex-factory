@@ -120,8 +120,19 @@ module Legion
 
         def stage_define(ctx)
           requirements = ctx[:discover][:requirements]
+          target_paths = issue_target_paths
+          if target_paths&.any?
+            intent = requirements.join("\n")
+            requirements = target_paths.map { |path| { requirement: intent, target_path: path } }
+          end
           ctx[:define] = {
-            tasks:      requirements.map.with_index(1) { |req, i| { id: i, requirement: req, status: :pending } },
+            tasks:      requirements.map.with_index(1) do |requirement, i|
+              if requirement.is_a?(Hash)
+                { id: i, requirement: requirement[:requirement], target_path: requirement[:target_path], status: :pending }
+              else
+                { id: i, requirement: requirement, status: :pending }
+              end
+            end,
             task_count: requirements.size
           }
         end
@@ -409,6 +420,17 @@ module Legion
           :target_not_changed unless diff[:success] && !diff[:stdout].to_s.strip.empty?
         end
 
+        def issue_target_paths
+          return unless @work_item.is_a?(Hash)
+
+          description = @work_item[:description].to_s
+          candidates = description.scan(%r{(?:^|[\s`/(])((?:lib|spec)/[\w./-]+\.rb)(?::\d+)?}).flatten
+          paths = candidates.map { |path| path.sub(/:\d+\z/, '') }
+          return if paths.empty? || paths.uniq.size != paths.size
+
+          paths.grep(%r{\A(?:lib|spec)/[\w.-]+(?:/[\w.-]+)*\.rb\z})
+        end
+
         def codegen_available?
           # Codegen is an optional extension loaded by the host.
           defined?(Legion::Extensions::Codegen::Runners::FromGap) &&
@@ -418,22 +440,19 @@ module Legion
         def issue_codegen_gap(task:)
           return unless @work_item.is_a?(Hash)
 
-          description = @work_item[:description].to_s
-          paths = description.scan(%r{`((?:lib|spec)/[^`]+\.rb)`}).flatten.uniq
+          relative = task[:target_path]
+          return unless relative.is_a?(String) &&
+                        relative.match?(%r{\A(?:lib|spec)/[\w.-]+(?:/[\w.-]+)*\.rb\z})
+
           root = ::File.join(Legion::Extensions::Factory.settings[:checkout_root].to_s,
                              @work_item.dig(:repo, :name).to_s)
-          sources = paths.filter_map do |relative|
-            absolute = ::File.join(root, relative)
-            next unless ::File.file?(absolute)
+          absolute = ::File.join(root, relative)
+          return unless ::File.file?(absolute) && ::File.realpath(absolute).start_with?("#{::File.realpath(root)}/")
 
-            { path: relative, source: ::File.read(absolute) }
-          end
-          return if sources.empty?
-
+          source = { path: relative, source: ::File.read(absolute) }
           {
             id: task[:id], type: :existing_file, intent: task[:requirement],
-            repro: description, target_sources: sources,
-            target_paths: sources.map { |entry| entry[:path] }
+            repro: @work_item[:description].to_s, target_sources: [source], target_paths: [relative]
           }
         end
 
@@ -441,11 +460,6 @@ module Legion
           gap = issue_codegen_gap(task: task)
           gap ||= { id: task[:id], type: :runner_method, intent: task[:requirement] } unless @work_item.is_a?(Hash)
           return fail_task(task, :target_path_missing) unless gap
-
-          if gap[:type] == :existing_file
-            target = gap[:target_sources][task[:id] - 1] || gap[:target_sources].last
-            gap = gap.merge(target_sources: [target], target_paths: [target[:path]])
-          end
 
           result = Legion::Extensions::Codegen::Runners::FromGap.generate(gap: gap)
           return fail_task(task, :invalid_response) unless result.is_a?(Hash) && [true, false].include?(result[:success])
