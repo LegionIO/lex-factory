@@ -17,6 +17,7 @@ module Legion
           DEFAULT_SATISFACTION_THRESHOLD = 0.8
           DEFAULT_MAX_RETRIES           = 2
           DEFAULT_OUTPUT_DIR            = 'tmp/factory'
+          DEFAULT_CHECKOUT_ROOT         = '/Users/matt.iverson@optum.com/rubymine/legion'
         end
       end
     end

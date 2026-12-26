@@ -1,6 +1,13 @@
 # Changelog
 
+## [0.1.11] - 2026-12-26
+
+### Fixed
+- Produce trusted Validator review closures for task-chain deliveries when the host Validator is loaded.
+- Deliver only into an existing clean checkout, creating and verifying a factory branch without clone or worktree materialization.
+
 ## [0.1.10] - 2026-12-26
+
 
 ### Added
 - Route work items into the Factory task chain, derive specifications from issue work items, and retain one pull-request reference after a passing delivery gate.

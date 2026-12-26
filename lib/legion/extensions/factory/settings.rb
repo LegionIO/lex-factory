@@ -13,7 +13,8 @@ module Legion
           output_dir:             Legion::Extensions::Factory::Helpers::Constants::DEFAULT_OUTPUT_DIR,
           score_weights:          Legion::Extensions::Factory::Helpers::Constants::SCORE_WEIGHTS,
           satisfaction_threshold: Legion::Extensions::Factory::Helpers::Constants::DEFAULT_SATISFACTION_THRESHOLD,
-          max_retries_per_stage:  Legion::Extensions::Factory::Helpers::Constants::DEFAULT_MAX_RETRIES
+          max_retries_per_stage:  Legion::Extensions::Factory::Helpers::Constants::DEFAULT_MAX_RETRIES,
+          checkout_root:          Legion::Extensions::Factory::Helpers::Constants::DEFAULT_CHECKOUT_ROOT
         }
       end
     end

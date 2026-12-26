@@ -8,6 +8,7 @@ require 'timeout'
 require 'legion/json'
 require 'legion/logging'
 require 'legion/extensions/factory/helpers/spec_parser'
+require 'legion/extensions/factory/helpers/checkout_delivery'
 require 'legion/extensions/factory/helpers/quality_gate'
 
 module Legion
@@ -42,6 +43,7 @@ module Legion
           @context = load_state
           @task_id = task_id
           @work_item = work_item
+          @prepared_workspace = nil
           @generation_attempts = 0
           @generation_failures = 0
           prepare_run
@@ -192,14 +194,15 @@ module Legion
           save_state
         end
 
-        def stage_deliver(ctx, &review)
+        def stage_deliver(ctx, &review_block)
           development = ctx[:develop]
           artifacts = development[:artifacts]
           total = ctx[:define][:tasks].size
           current = artifacts.select { |artifact| current_artifact?(artifact) }
-          review, current = review_artifacts(current: current, total: total, &review)
+          review, current = review_artifacts(current: current, total: total, review: review_block || host_review_proc)
           changed = artifacts.size - current.size
           gate = delivery_gate(development: development, current: current, total: total, changed: changed, review: review)
+          cleanup_prepared_workspace unless gate[:status] == :passed
           delivery = create_pull_request(ctx: ctx, gate: gate, artifacts: current) if gate[:status] == :passed
           ctx[:pull_request] = delivery if delivery&.dig(:number)
           ctx[:deliver] = {
@@ -209,11 +212,11 @@ module Legion
           }
         end
 
-        def review_artifacts(current:, total:)
-          return [nil, current] unless block_given? && !current.empty? && current.size == total
+        def review_artifacts(current:, total:, review:)
+          return [nil, current] unless review && !current.empty? && current.size == total
 
-          review = yield(artifacts: current.map { |artifact| artifact.transform_values(&:dup) })
-          [review, current.select { |artifact| current_artifact?(artifact) }]
+          result = review.call(artifacts: current.map { |artifact| artifact.transform_values(&:dup) })
+          [result, current.select { |artifact| current_artifact?(artifact) }]
         end
 
         def delivery_gate(development:, current:, total:, changed:, review:)
@@ -262,36 +265,102 @@ module Legion
           branch = "factory/#{work_item[:work_item_id]}"
           base = work_item.dig(:repo, :default_branch).to_s
           base = 'main' if base.empty?
-          materialized = materialize_delivery(work_item: work_item, owner: owner, repo: repo, branch: branch, base: base)
-          return materialized unless materialized[:success]
+          materialized = prepared_workspace_for(branch: branch) ||
+                         Legion::Extensions::Factory::Helpers::CheckoutDelivery.materialize(repo: repo, branch: branch, base: base)
+          return materialization_failure(materialized) unless materialized[:success]
 
-          workspace = materialized[:workspace_path] || materialized[:worktree_path] || materialized[:repo_path]
+          workspace = materialized[:workspace_path]
           files = copy_artifacts(artifacts: artifacts, workspace: workspace)
           return { status: :failed, reason: :no_artifacts } if files.empty?
 
-          Legion::Extensions::Exec::Runners::Git.add(path: workspace, files: files)
-          Legion::Extensions::Exec::Runners::Git.commit(path: workspace, message: "factory: #{work_item[:title]}")
-          Legion::Extensions::Exec::Runners::Git.push(path: workspace, branch: branch)
+          git = Legion::Extensions::Exec::Runners::Git
+          staged = git.add(path: workspace, files: files)
+          return { status: :failed, reason: :stage_failed, error: git_error(staged) } unless staged[:success]
+
+          committed = git.commit(path: workspace, message: "factory: #{work_item[:title]}")
+          unless committed[:success] || committed[:stderr].to_s.include?('nothing to commit')
+            return { status: :failed, reason: :commit_failed, error: git_error(committed) }
+          end
+
+          status = git.status(path: workspace)
+          status_clean = status[:success] && status[:stdout].to_s.strip.empty?
+          return { status: :failed, reason: :commit_verification_failed, error: git_error(status) } unless status_clean
+
+          pushed = git.push(path: workspace, branch: branch)
+          return { status: :failed, reason: :push_failed, error: git_error(pushed) } unless pushed[:success]
+
           { status: :ready, owner: owner, repo: repo, base: base, branch: branch, title: work_item[:title] }
         end
 
-        def materialize_delivery(work_item:, owner:, repo:, branch:, base:)
-          options = {}
-          options[:work_item] = materialization_work_item(work_item: work_item, owner: owner, repo: repo, branch: branch, base: base)
-          options[:credential_provider] = Legion::Settings.dig(:fleet, :github, :token)
-          result = Legion::Extensions::Exec::Helpers::RepoMaterializer.materialize(**options)
-          return { status: :failed, reason: :materialization_failed, error: result[:error] } unless result[:success]
+        def prepared_workspace_for(branch:)
+          prepared = @prepared_workspace
+          return unless prepared.is_a?(Hash) && prepared[:branch] == branch && ::File.directory?(prepared[:workspace_path])
 
-          result
+          prepared.slice(:workspace_path, :branch, :original_branch).merge(success: true)
         end
 
-        def materialization_work_item(work_item:, owner:, repo:, branch:, base:)
-          {
-            repo_url: "https://github.com/#{owner}/#{repo}.git",
-            task_id:  @task_id || work_item[:work_item_id],
-            branch:   branch,
-            base_ref: base
-          }
+        def materialization_failure(result)
+          { status: :failed, reason: result[:reason] || :materialization_failed, error: result[:error] }
+        end
+
+        def git_error(result)
+          stderr = result[:stderr].to_s.strip
+          return stderr unless stderr.empty?
+
+          error = result[:error].to_s.strip
+          error.empty? ? 'git command failed' : error
+        end
+
+        def host_review_proc
+          return unless trusted_validator_available?
+
+          proc { |artifacts:| host_review(artifacts: artifacts) }
+        end
+
+        def trusted_validator_available?
+          defined?(Legion::Extensions::Validator::Helpers::TestRunner) &&
+            defined?(Legion::Extensions::Validator::Helpers::QualityGate)
+        end
+
+        def host_review(artifacts:)
+          work_item = @work_item.is_a?(Hash) ? @work_item : {}
+          owner = work_item.dig(:repo, :owner).to_s
+          repo = work_item.dig(:repo, :name).to_s
+          return unless owner != '' && repo != ''
+
+          branch = "factory/#{work_item[:work_item_id]}"
+          base = work_item.dig(:repo, :default_branch).to_s
+          base = 'main' if base.empty?
+          prepared = Legion::Extensions::Factory::Helpers::CheckoutDelivery.materialize(repo: repo, branch: branch, base: base)
+          raise IOError, prepared[:error] unless prepared[:success]
+
+          workspace = prepared[:workspace_path]
+          files = copy_artifacts(artifacts: artifacts, workspace: workspace)
+          raise IOError, 'no deliverable artifacts remain for review' if files.empty?
+
+          @prepared_workspace = prepared.merge(files: files)
+          verification = Legion::Extensions::Validator::Helpers::TestRunner.verify_project(worktree_path: workspace)
+          security = host_security_scan(work_item: work_item, workspace: workspace, files: files)
+          Legion::Extensions::Validator::Helpers::QualityGate.measure(verification: verification, security: security)
+        end
+
+        def host_security_scan(work_item:, workspace:, files:)
+          return unless work_item.dig(:config, :validation, :security_scan) == true
+
+          Legion::Extensions::Validator::Helpers::TestRunner.run_security_scan(
+            file_paths: files, worktree_path: workspace
+          )
+        end
+
+        def cleanup_prepared_workspace
+          prepared = @prepared_workspace
+          return unless prepared
+
+          @prepared_workspace = nil
+          Legion::Extensions::Factory::Helpers::CheckoutDelivery.revert(
+            workspace: prepared[:workspace_path], files: prepared[:files],
+            branch: prepared[:branch], original_branch: prepared[:original_branch]
+          )
         end
 
         def pull_request_reference(response:, details:)
@@ -309,7 +378,7 @@ module Legion
 
         def delivery_available?
           defined?(Legion::Extensions::Github::Runners::PullRequests) &&
-            defined?(Legion::Extensions::Exec::Helpers::RepoMaterializer) &&
+            defined?(Legion::Extensions::Exec::Runners::Shell) &&
             defined?(Legion::Extensions::Exec::Runners::Git)
         end
 

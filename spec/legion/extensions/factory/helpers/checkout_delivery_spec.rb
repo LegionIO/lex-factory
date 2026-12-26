@@ -1,0 +1,122 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require 'legion/extensions/factory/helpers/checkout_delivery'
+
+RSpec.describe Legion::Extensions::Factory::Helpers::CheckoutDelivery do
+  let(:root) { Dir.mktmpdir('factory-checkout-', 'tmp') }
+  let(:workspace) { File.join(root, 'lex-exec') }
+  let(:branch) { 'factory/issue-42' }
+  let(:commands) { [] }
+  let(:current_branch) { 'main' }
+  let(:branch_exists) { false }
+  let(:shell) do
+    command_log = commands
+    branch_name = branch
+    current = current_branch
+    exists = branch_exists
+    Module.new do
+      define_singleton_method(:execute) do |command:, cwd:|
+        command_log << command
+        case command
+        when 'git status --porcelain'
+          { success: true, stdout: '' }
+        when "git branch -v --list #{branch_name}"
+          { success: true, stdout: exists ? "  #{branch_name}\n" : '' }
+        when 'git branch --show-current'
+          { success: true, stdout: "#{current}\n" }
+        when "git checkout -b #{branch_name} main"
+          current = branch_name
+          exists = true
+          { success: true, stdout: '' }
+        when "git checkout #{branch_name}"
+          current = branch_name
+          { success: true, stdout: '' }
+        else
+          raise "unexpected command #{command.inspect} in #{cwd}"
+        end
+      end
+    end
+  end
+
+  before do
+    FileUtils.mkdir_p(workspace)
+    stub_const('Legion::Extensions::Exec::Runners::Shell', shell)
+  end
+
+  after { FileUtils.remove_entry(root) }
+
+  it 'resolves a clean checkout, creates the work branch, and verifies it' do
+    result = described_class.materialize(repo: 'lex-exec', branch: branch, base: 'main', checkout_root: root)
+
+    expect(result).to include(success: true, workspace_path: workspace, branch: branch, original_branch: 'main')
+    expect(commands).to include("git checkout -b #{branch} main", 'git branch --show-current')
+  end
+
+  context 'with an existing branch' do
+    let(:branch_exists) { true }
+
+    it 'reuses an existing branch without creating it again' do
+      result = described_class.materialize(repo: 'lex-exec', branch: branch, base: 'main', checkout_root: root)
+
+      expect(result[:success]).to be true
+      expect(commands).to include("git checkout #{branch}")
+      expect(commands).not_to include("git checkout -b #{branch} main")
+    end
+  end
+
+  it 'fails clearly when the checkout is dirty' do
+    allow(shell).to receive(:execute).and_wrap_original do |original, command:, cwd:|
+      next { success: true, stdout: " M lib/file.rb\n?? tmp.txt\n" } if command == 'git status --porcelain'
+
+      original.call(command: command, cwd: cwd)
+    end
+
+    result = described_class.materialize(repo: 'lex-exec', branch: branch, base: 'main', checkout_root: root)
+
+    expect(result).to include(success: false, reason: :checkout_dirty)
+    expect(result[:error]).to include('2 changed path(s)')
+  end
+
+  it 'fails when the checkout is missing' do
+    result = described_class.materialize(repo: 'missing', branch: branch, base: 'main', checkout_root: root)
+
+    expect(result).to include(success: false, reason: :checkout_missing)
+  end
+
+  it 'fails when the target is not a git repository' do
+    allow(shell).to receive(:execute).and_wrap_original do |original, command:, cwd:|
+      next { success: false, stderr: 'not a git repository' } if command == 'git status --porcelain'
+
+      original.call(command: command, cwd: cwd)
+    end
+
+    result = described_class.materialize(repo: 'lex-exec', branch: branch, base: 'main', checkout_root: root)
+
+    expect(result).to include(success: false, reason: :checkout_not_repository)
+  end
+
+  it 'fails when branch creation fails' do
+    allow(shell).to receive(:execute).and_wrap_original do |original, command:, cwd:|
+      next { success: false, stderr: 'branch creation failed' } if command == "git checkout -b #{branch} main"
+
+      original.call(command: command, cwd: cwd)
+    end
+
+    result = described_class.materialize(repo: 'lex-exec', branch: branch, base: 'main', checkout_root: root)
+
+    expect(result).to include(success: false, reason: :branch_creation_failed, error: 'branch creation failed')
+  end
+
+  it 'fails when the created branch cannot be verified' do
+    allow(shell).to receive(:execute).and_wrap_original do |original, command:, cwd:|
+      next { success: true, stdout: "main\n" } if command == 'git branch --show-current'
+
+      original.call(command: command, cwd: cwd)
+    end
+
+    result = described_class.materialize(repo: 'lex-exec', branch: branch, base: 'main', checkout_root: root)
+
+    expect(result).to include(success: false, reason: :branch_verification_failed)
+  end
+end

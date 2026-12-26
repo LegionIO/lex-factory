@@ -4,7 +4,7 @@ require 'legion/extensions/factory/version'
 require 'legion/extensions/factory/settings'
 require 'legion/extensions/factory/helpers/spec_parser'
 require 'legion/extensions/factory/helpers/spec_writer'
-require 'legion/extensions/factory/helpers/quality_gate'
+require 'legion/extensions/factory/helpers/checkout_delivery'
 require 'legion/extensions/factory/pipeline_runner'
 require 'legion/extensions/factory/runners/factory'
 
