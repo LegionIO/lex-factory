@@ -15,6 +15,12 @@ module Legion
             'run_pipeline'
           end
 
+          # The runner remains local-only for external API invocation, but its
+          # native task-chain subscription must consume internal Task messages.
+          def remote_invocable?
+            true
+          end
+
           def check_subtask?
             true
           end
