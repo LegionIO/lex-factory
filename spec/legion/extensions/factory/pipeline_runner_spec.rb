@@ -35,6 +35,50 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
     expect(gap[:target_sources].first[:source]).to include('module Legion')
   end
 
+  it 'includes sibling issue targets in the gap sources, preferring an earlier proposal' do
+    runner.instance_variable_set(
+      :@work_item,
+      {
+        repo:        { name: 'legion-data' },
+        description: 'Edit `lib/legion/data.rb` and `lib/legion/data/connection.rb`.'
+      }
+    )
+    proposal = File.join(tmp_dir, 'proposed_data.rb')
+    File.write(proposal, "# frozen_string_literal: true\n# PROPOSED-CONTRACT\n")
+
+    gap = runner.send(
+      :issue_codegen_gap,
+      task:      { id: 2, target_path: 'lib/legion/data/connection.rb', requirement: 'Second' },
+      artifacts: [{ generation_id: 'gen_1', file_path: proposal, target_path: 'lib/legion/data.rb' }]
+    )
+
+    expect(gap[:target_sources].map { |source| source[:path] }).to eq(
+      ['lib/legion/data/connection.rb', 'lib/legion/data.rb']
+    )
+    expect(gap[:target_sources].last[:source]).to include('PROPOSED-CONTRACT')
+  end
+
+  it 'falls back to on-disk sibling sources when no proposal exists' do
+    runner.instance_variable_set(
+      :@work_item,
+      {
+        repo:        { name: 'legion-data' },
+        description: 'Edit `lib/legion/data.rb` and `lib/legion/data/connection.rb`.'
+      }
+    )
+
+    gap = runner.send(
+      :issue_codegen_gap,
+      task:      { id: 2, target_path: 'lib/legion/data/connection.rb', requirement: 'Second' },
+      artifacts: []
+    )
+
+    expect(gap[:target_sources].map { |source| source[:path] }).to eq(
+      ['lib/legion/data/connection.rb', 'lib/legion/data.rb']
+    )
+    expect(gap[:target_sources].last[:source]).to include('module Legion')
+  end
+
   it 'preserves the target path in a generated artifact' do
     path = File.join(tmp_dir, 'generated.rb')
     File.write(path, "# frozen_string_literal: true\n")

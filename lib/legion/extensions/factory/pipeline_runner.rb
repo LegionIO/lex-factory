@@ -447,7 +447,7 @@ module Legion
             Legion::Extensions::Codegen::Runners::FromGap.respond_to?(:generate)
         end
 
-        def issue_codegen_gap(task:)
+        def issue_codegen_gap(task:, artifacts: [])
           return unless @work_item.is_a?(Hash)
 
           relative = task[:target_path]
@@ -456,18 +456,50 @@ module Legion
 
           root = ::File.join(Legion::Extensions::Factory.settings[:checkout_root].to_s,
                              @work_item.dig(:repo, :name).to_s)
-          absolute = ::File.join(root, relative)
-          return unless ::File.file?(absolute) && ::File.realpath(absolute).start_with?("#{::File.realpath(root)}/")
+          primary = issue_target_source(root: root, relative: relative)
+          return unless primary
 
-          source = { path: relative, source: ::File.read(absolute) }
+          # Sibling targets are visible to every task so a cross-file edit can call
+          # the APIs the sibling files actually define; an earlier task's proposal
+          # replaces the on-disk sibling source when one exists.
+          sources = [primary]
+          issue_sibling_target_paths(relative).each do |sibling|
+            source = proposed_target_source(artifacts: artifacts, relative: sibling) ||
+                     issue_target_source(root: root, relative: sibling)
+            sources << source if source
+          end
+
           {
             id: task[:id], type: :existing_file, intent: task[:requirement],
-            repro: @work_item[:description].to_s, target_sources: [source], target_paths: [relative]
+            repro: @work_item[:description].to_s, target_sources: sources, target_paths: [relative]
           }
         end
 
+        def issue_sibling_target_paths(primary)
+          siblings = issue_target_paths
+          return [] unless siblings.is_a?(Array)
+
+          siblings.uniq.select { |path| path.is_a?(String) && path != primary }
+        end
+
+        def issue_target_source(root:, relative:)
+          absolute = ::File.join(root, relative)
+          return unless ::File.file?(absolute) && ::File.realpath(absolute).start_with?("#{::File.realpath(root)}/")
+
+          { path: relative, source: ::File.read(absolute) }
+        end
+
+        def proposed_target_source(artifacts:, relative:)
+          artifact = Array(artifacts).reverse.find do |entry|
+            entry.is_a?(Hash) && entry[:target_path] == relative && artifact_file?(entry[:file_path])
+          end
+          return unless artifact
+
+          { path: relative, source: ::File.read(artifact[:file_path]) }
+        end
+
         def run_codegen_task(task, artifacts)
-          gap = issue_codegen_gap(task: task)
+          gap = issue_codegen_gap(task: task, artifacts: artifacts)
           gap ||= { id: task[:id], type: :runner_method, intent: task[:requirement] } unless @work_item.is_a?(Hash)
           return fail_task(task, :target_path_missing) unless gap
 
