@@ -18,13 +18,17 @@ module Legion
             extend Legion::Extensions::Definitions
 
             definition :run_pipeline,
-                       desc: 'Generate artifacts from a local specification and report the delivery gate.',
+                       desc: 'Generate artifacts from a local specification or work item and report the delivery gate.',
                        remote_invocable: false, mcp_exposed: false,
-                       inputs: { spec_path: { type: :string, required: true }, output_dir: { type: :string, required: false } },
+                       inputs: {
+                         spec_path:  { type: :string, required: false },
+                         output_dir: { type: :string, required: false },
+                         work_item:  { type: :hash, required: false }
+                       },
                        outputs: {
                          success: { type: :boolean }, status: { type: %i[symbol string] }, gate_result: { type: :hash },
                          stages_completed: { type: :integer }, output_dir: { type: :string },
-                         error: { type: :string }, last_stage: { type: :symbol }
+                         error: { type: :string }, last_stage: { type: :symbol }, pull_request: { type: :hash }
                        }
 
             definition :pipeline_status,
@@ -38,11 +42,14 @@ module Legion
                        }
           end
 
-          def run_pipeline(spec_path:, output_dir: nil, task_id: nil, **, &review)
-            return { success: false, error: 'spec file not found' } unless ::File.file?(spec_path)
+          def run_pipeline(spec_path: nil, output_dir: nil, task_id: nil, work_item: nil, **, &review)
+            inputs = resolve_inputs(spec_path: spec_path, output_dir: output_dir, work_item: work_item)
+            spec_path = inputs[:spec_path]
+            output_dir = inputs[:output_dir]
+            return { success: false, error: 'spec file not found' } unless spec_path.is_a?(String) && ::File.file?(spec_path)
 
             result = with_pipeline(spec_path: spec_path, output_dir: output_dir, operation: :run_pipeline) do |runner|
-              runner.run(task_id: task_id, &review)
+              runner.run(task_id: task_id, work_item: work_item, &review)
             end
             # A retained generation failure is not a second observation.
             gate = result[:gate_result]
@@ -55,6 +62,18 @@ module Legion
           end
 
           private
+
+          def resolve_inputs(spec_path:, output_dir:, work_item:)
+            return { spec_path: spec_path, output_dir: output_dir } if spec_path.is_a?(String) && !spec_path.strip.empty?
+            return { spec_path: spec_path, output_dir: output_dir } unless work_item.is_a?(Hash)
+
+            base = output_dir || ::File.join(Legion::Extensions::Factory.settings[:output_dir],
+                                             work_item[:work_item_id].to_s)
+            spec_path = Legion::Extensions::Factory::Helpers::SpecWriter.write_for_work_item(
+              work_item: work_item, output_dir: base
+            )
+            { spec_path: spec_path, output_dir: base }
+          end
 
           def with_pipeline(spec_path:, output_dir:, operation:)
             yield Legion::Extensions::Factory::PipelineRunner.new(spec_path: spec_path, output_dir: output_dir)

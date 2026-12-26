@@ -32,7 +32,7 @@ module Legion
           @context     = default_context
         end
 
-        def run(task_id: nil, **, &)
+        def run(task_id: nil, work_item: nil, **, &)
           ::FileUtils.mkdir_p(@output_dir)
           directory = ::File.realpath(@output_dir)
           # Never queue a second run behind a generator or review in this process.
@@ -41,6 +41,7 @@ module Legion
 
           @context = load_state
           @task_id = task_id
+          @work_item = work_item
           @generation_attempts = 0
           @generation_failures = 0
           prepare_run
@@ -61,7 +62,8 @@ module Legion
             status:           gate[:status],
             gate_result:      gate,
             stages_completed: @context[:completed_stages].size,
-            output_dir:       @output_dir
+            output_dir:       @output_dir,
+            pull_request:     @context[:pull_request]
           }
         rescue IOError, SystemCallError, Timeout::Error => e
           handle_exception(e, level: :error, operation: :run_pipeline, stage: @context[:current_stage])
@@ -92,6 +94,7 @@ module Legion
 
         def prepare_run
           @context = default_context if @context[:spec] && (@context.dig(:spec, :file_path) != @spec_path || @context[:raw_spec] != ::File.read(@spec_path))
+          @context[:work_item] = @work_item if @work_item.is_a?(Hash) && !@context[:work_item]
           # A saved score is historical, never proof for the next delivery.
           @context[:completed_stages].delete(:deliver)
           @context.delete(:deliver)
@@ -189,18 +192,31 @@ module Legion
           save_state
         end
 
-        def stage_deliver(ctx)
+        def stage_deliver(ctx, &review)
           development = ctx[:develop]
           artifacts = development[:artifacts]
           total = ctx[:define][:tasks].size
           current = artifacts.select { |artifact| current_artifact?(artifact) }
-          # Only trusted in-process callers can supply a review. Never execute
-          # generated Ruby, specs or a command from the request.
-          if block_given? && !current.empty? && current.size == total
-            review = yield(artifacts: current.map { |artifact| artifact.transform_values(&:dup) })
-            current = current.select { |artifact| current_artifact?(artifact) }
-          end
+          review, current = review_artifacts(current: current, total: total, &review)
           changed = artifacts.size - current.size
+          gate = delivery_gate(development: development, current: current, total: total, changed: changed, review: review)
+          delivery = create_pull_request(ctx: ctx, gate: gate, artifacts: current) if gate[:status] == :passed
+          ctx[:pull_request] = delivery if delivery&.dig(:number)
+          ctx[:deliver] = {
+            gate_result: gate,
+            delivery:    delivery,
+            summary:     "#{current.size}/#{total} generated tasks, validation #{gate[:status]}"
+          }
+        end
+
+        def review_artifacts(current:, total:)
+          return [nil, current] unless block_given? && !current.empty? && current.size == total
+
+          review = yield(artifacts: current.map { |artifact| artifact.transform_values(&:dup) })
+          [review, current.select { |artifact| current_artifact?(artifact) }]
+        end
+
+        def delivery_gate(development:, current:, total:, changed:, review:)
           gate = Legion::Extensions::Factory::Helpers::QualityGate.measure(
             tasks_completed: current.size,
             tasks_total:     total,
@@ -212,13 +228,102 @@ module Legion
           gate[:evidence].merge!(generation_attempts: @generation_attempts, generation_failures: @generation_failures)
           if gate[:status] == :unassessed
             gate[:reason] = :codegen_unavailable if total.positive? && development[:strategy].to_s == 'unavailable'
-            gate[:reason] = :generation_interrupted if ctx[:define][:tasks].any? { |task| task[:status].to_s == 'interrupted' }
+            gate[:reason] = :generation_interrupted if @context[:define][:tasks].any? { |task| task[:status].to_s == 'interrupted' }
           end
+          gate
+        end
 
-          ctx[:deliver] = {
-            gate_result: gate,
-            summary:     "#{current.size}/#{total} generated tasks, validation #{gate[:status]}"
+        def create_pull_request(ctx:, gate:, artifacts:)
+          existing = ctx[:pull_request]
+          return existing if existing.is_a?(Hash) && existing[:number]
+
+          details = prepare_delivery(ctx: ctx, artifacts: artifacts)
+          return details unless details[:status] == :ready
+
+          response = Legion::Extensions::Github::Runners::PullRequests.create_pull_request(
+            owner: details[:owner], repo: details[:repo], base: details[:base], head: details[:branch],
+            title: "factory: #{details[:title]}", body: "Factory gate: #{gate[:status]}", draft: true
+          )
+          pull_request_reference(response: response, details: details)
+        rescue IOError, SystemCallError, RuntimeError => e
+          handle_exception(e, level: :error, operation: :create_pull_request)
+          { status: :failed, reason: :delivery_error, error: e.message }
+        end
+
+        def prepare_delivery(ctx:, artifacts:)
+          return { status: :skipped, reason: :no_work_item } unless ctx[:work_item].is_a?(Hash)
+          return { status: :skipped, reason: :delivery_unavailable } unless delivery_available?
+
+          work_item = ctx[:work_item]
+          owner = work_item.dig(:repo, :owner).to_s
+          repo = work_item.dig(:repo, :name).to_s
+          return { status: :skipped, reason: :repo_missing } if owner.empty? || repo.empty?
+
+          branch = "factory/#{work_item[:work_item_id]}"
+          base = work_item.dig(:repo, :default_branch).to_s
+          base = 'main' if base.empty?
+          materialized = materialize_delivery(work_item: work_item, owner: owner, repo: repo, branch: branch, base: base)
+          return materialized unless materialized[:success]
+
+          workspace = materialized[:workspace_path] || materialized[:worktree_path] || materialized[:repo_path]
+          files = copy_artifacts(artifacts: artifacts, workspace: workspace)
+          return { status: :failed, reason: :no_artifacts } if files.empty?
+
+          Legion::Extensions::Exec::Runners::Git.add(path: workspace, files: files)
+          Legion::Extensions::Exec::Runners::Git.commit(path: workspace, message: "factory: #{work_item[:title]}")
+          Legion::Extensions::Exec::Runners::Git.push(path: workspace, branch: branch)
+          { status: :ready, owner: owner, repo: repo, base: base, branch: branch, title: work_item[:title] }
+        end
+
+        def materialize_delivery(work_item:, owner:, repo:, branch:, base:)
+          options = {}
+          options[:work_item] = materialization_work_item(work_item: work_item, owner: owner, repo: repo, branch: branch, base: base)
+          options[:credential_provider] = Legion::Settings.dig(:fleet, :github, :token)
+          result = Legion::Extensions::Exec::Helpers::RepoMaterializer.materialize(**options)
+          return { status: :failed, reason: :materialization_failed, error: result[:error] } unless result[:success]
+
+          result
+        end
+
+        def materialization_work_item(work_item:, owner:, repo:, branch:, base:)
+          {
+            repo_url: "https://github.com/#{owner}/#{repo}.git",
+            task_id:  @task_id || work_item[:work_item_id],
+            branch:   branch,
+            base_ref: base
           }
+        end
+
+        def pull_request_reference(response:, details:)
+          body = response.is_a?(Hash) ? (response[:result] || response) : {}
+          # GitHub HTTP responses use string keys; they are not Legion::JSON payloads.
+          number = body['number'] || body[:number] # rubocop:disable Legion/Framework/ApiStringKeys
+          return { status: :failed, reason: :pull_request_failed } unless number
+
+          {
+            status: :created, number: number,
+            url: body['html_url'] || body[:html_url], # rubocop:disable Legion/Framework/ApiStringKeys
+            branch: details[:branch], base: details[:base]
+          }
+        end
+
+        def delivery_available?
+          defined?(Legion::Extensions::Github::Runners::PullRequests) &&
+            defined?(Legion::Extensions::Exec::Helpers::RepoMaterializer) &&
+            defined?(Legion::Extensions::Exec::Runners::Git)
+        end
+
+        def copy_artifacts(artifacts:, workspace:)
+          return [] unless workspace.is_a?(String) && ::File.directory?(workspace)
+
+          artifacts.filter_map do |artifact|
+            path = artifact[:file_path]
+            next unless artifact_file?(path)
+
+            target = ::File.join(workspace, ::File.basename(path))
+            ::FileUtils.cp(path, target)
+            ::File.basename(path)
+          end.uniq
         end
 
         def codegen_available?
@@ -297,6 +402,10 @@ module Legion
             gate[:status] = gate[:status].to_sym
             gate[:reason] = gate[:reason]&.to_sym
             gate[:measured_dimensions] = gate[:measured_dimensions].map(&:to_sym)
+          end
+          if (pull_request = data[:pull_request]).is_a?(Hash)
+            data[:pull_request] = pull_request.transform_keys(&:to_sym)
+            data[:pull_request][:status] = data[:pull_request][:status].to_sym if data[:pull_request][:status]
           end
           data
         rescue Legion::JSON::ParseError => e

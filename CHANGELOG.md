@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.10] - 2026-12-26
+
+### Added
+- Route work items into the Factory task chain, derive specifications from issue work items, and retain one pull-request reference after a passing delivery gate.
+
 ## [0.1.9] - 2026-12-24
 
 ### Fixed
