@@ -176,7 +176,7 @@ module Legion
           return true if state == 'pending'
           return false unless %w[failed interrupted].include?(state)
           return false if state == 'failed' && !%w[llm_unavailable llm_empty_response generation_failed generation_error
-                                                   cross_file_api_mismatch].include?(task[:reason].to_s)
+                                                   cross_file_api_mismatch invalid_ruby].include?(task[:reason].to_s)
 
           attempts = task[:attempts]
           return false unless @max_retries.is_a?(Integer) && attempts.size.between?(1, @max_retries)
@@ -499,12 +499,21 @@ module Legion
           { path: relative, source: ::File.read(artifact[:file_path]) }
         end
 
+        # Host-configured chat options for issue codegen (e.g. an output-token budget
+        # sized for full-file rewrites); the router keeps choosing the model when unset.
+        def codegen_chat_options
+          opts = Legion::Extensions::Factory.settings[:codegen_chat]
+          return {} unless opts.is_a?(Hash) && codegen_available?
+
+          opts.slice(*Legion::Extensions::Codegen::Runners::FromGap::CHAT_OPTIONS)
+        end
+
         def run_codegen_task(task, artifacts)
           gap = issue_codegen_gap(task: task, artifacts: artifacts)
           gap ||= { id: task[:id], type: :runner_method, intent: task[:requirement] } unless @work_item.is_a?(Hash)
           return fail_task(task, :target_path_missing) unless gap
 
-          result = Legion::Extensions::Codegen::Runners::FromGap.generate(gap: gap)
+          result = Legion::Extensions::Codegen::Runners::FromGap.generate(gap: gap, **codegen_chat_options)
           return fail_task(task, :invalid_response) unless result.is_a?(Hash) && [true, false].include?(result[:success])
           return fail_task(task, :invalid_response) if result.key?(:gap_id) && result[:gap_id] != task[:id]
           return fail_task(task, result[:reason] || :generation_failed) unless result[:success]

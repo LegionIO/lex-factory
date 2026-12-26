@@ -79,6 +79,29 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
     expect(gap[:target_sources].last[:source]).to include('module Legion')
   end
 
+  it 'slices host-configured codegen chat options from settings' do
+    from_gap = Module.new do
+      def self.generate(**)
+        { success: false }
+      end
+    end
+    from_gap.const_set(:CHAT_OPTIONS, %i[provider instance model maximum_attempts max_tokens].freeze)
+    stub_const('Legion::Extensions::Codegen', Module.new)
+    stub_const('Legion::Extensions::Codegen::Runners', Module.new)
+    stub_const('Legion::Extensions::Codegen::Runners::FromGap', from_gap)
+    allow(Legion::Extensions::Factory).to receive(:settings).and_return(
+      codegen_chat: { max_tokens: 123, provider: 'vllm', bogus: 1 }
+    )
+
+    expect(runner.send(:codegen_chat_options)).to eq(max_tokens: 123, provider: 'vllm')
+  end
+
+  it 'passes no codegen chat options when the host configures none' do
+    allow(Legion::Extensions::Factory).to receive(:settings).and_return({})
+
+    expect(runner.send(:codegen_chat_options)).to eq({})
+  end
+
   it 'preserves the target path in a generated artifact' do
     path = File.join(tmp_dir, 'generated.rb')
     File.write(path, "# frozen_string_literal: true\n")
