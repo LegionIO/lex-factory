@@ -1,27 +1,92 @@
 # lex-factory
 
-Spec-to-code autonomous pipeline for LegionIO. Takes a specification document and produces working code with tests through a 4-stage Double Diamond pipeline.
+Factory turns Markdown requirements into generation tasks and reports whether the resulting artifacts passed review. It runs locally and never executes generated Ruby or companion specs.
 
-## Pipeline Stages
+## Setup
 
-1. **DISCOVER** - Parse spec, identify unknowns, research patterns
-2. **DEFINE** - Decompose into tasks, define interfaces, plan tests
-3. **DEVELOP** - Generate code for each task, run tests
-4. **DELIVER** - Score quality, produce summary
+Use Ruby 3.4 or later. Add `gem 'lex-factory'` to the host's Gemfile and run `bundle install`. Load `lex-codegen` in the host for generation. For measured review, use a `lex-validator` version that provides `Helpers::QualityGate.measure` and trusted local project verification.
 
-## Usage
+## Pipeline
+
+1. **Discover** parses the specification, including sections and code blocks.
+2. **Define** turns bullet items under second-level headings into tasks.
+3. **Develop** asks the optional `lex-codegen` extension to generate an artifact for each task. Missing Codegen leaves the tasks pending.
+4. **Deliver** checks the artifacts and measures the results of a trusted local review.
 
 ```ruby
-result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(spec_path: 'path/to/spec.md')
+require 'legion/extensions/factory'
+
+factory = Legion::Extensions::Factory::Runners::Factory
+result = factory.run_pipeline(spec_path: 'feature.md', output_dir: 'tmp/factory')
+status = factory.pipeline_status(output_dir: 'tmp/factory')
 ```
+
+`result[:success]` is true only on passing delivery. Finishing all four stages can still yield `:failed` or `:unassessed`. Without a review, generated files are available for inspection and the gate remains unassessed. The status call reports whether reading the saved state succeeded. Its `:gate_result` describes the last delivery.
+
+When the job engine supplies a `task_id`, an unassessed delivery returns `status: 'task.skipped'` so missing evidence earns no credit or penalty. The standalone call keeps `status: :unassessed`. In both cases `result[:gate_result][:status]` stays `:unassessed`, with the reason preserved. Measured failures remain failures.
+
+## Measuring a review
+
+A trusted Ruby caller can supply a block. It receives an artifact list with task IDs, generation IDs, paths and SHA-256 digests. Return the review for those exact artifacts from `Legion::Extensions::Validator::Helpers::QualityGate.measure(verification:)` or from Validator's `work_item[:pipeline][:review_result]`. Use only previously reviewed projects and checks approved for local execution. Request fields such as `review_result` and `threshold` cannot approve a delivery.
+
+```ruby
+def reviewed_run(spec_path:, output_dir:, review_for:)
+  Legion::Extensions::Factory::Runners::Factory.run_pipeline(spec_path: spec_path, output_dir: output_dir) do |artifacts:|
+    review_for.call(artifacts: artifacts)
+  end
+end
+```
+
+To assess a separate project with an existing trusted Validator result, call `Legion::Extensions::Factory::Helpers::QualityGate.measure(tasks_completed:, tasks_total:, review_result:)`. This local helper consumes measured evidence without rerunning a project.
+
+| Dimension | Evidence | Default weight |
+| --- | --- | --- |
+| Completeness | Completed tasks divided by planned tasks | 0.35 |
+| Correctness | Passing RSpec examples divided by all examples, including pending examples | 0.35 |
+| Quality | Successful RuboCop run inspecting at least one file with zero offenses | 0.20 |
+| Security | Result of a requested scan over at least one file | 0.10 |
+
+The gate requires a nonempty, complete task set, approved validation, executed examples and clean lint. It honors any additional checks Validator requested. An omitted scan has a `nil` score and contributes no weight. The gate normalizes the weights of measured dimensions. Inspect `:status`, `:pass`, `:reason`, `:scores`, `:measured_dimensions` and `:evidence`. An unassessed gate has a `nil` aggregate.
+
+Install Factory 0.1.9 or later before deploying Eval 0.3.27 with a required
+quality gate. For preflight reviews, `QualityGate.score` accepts `nil` for
+an unmeasured dimension. A measured zero retains its configured weight.
+If no observed dimension has positive weight the result has `aggregate: nil`
+and `pass: false`. Preflight scoring does not authorize delivery.
+
+An exact tie meets the threshold. The aggregate normally uses four decimal places. It carries more digits when rounding would put the score on the wrong side of the threshold. If every measured dimension has zero weight, the gate stays unassessed with `:no_weighted_checks`.
+
+An approval with missing reviewers, outstanding issues or interrupted checks cannot authorize delivery. Confirmed check failures still count when another check did not run. For example, an RSpec error before the first example is a failure even when lint never started.
+
+Use a separate output directory per specification. Factory saves progress in `pipeline_state.json`. New runs can reuse generated artifacts for an unchanged specification. Each delivery needs a fresh review. Older state from releases with simulated completion is ignored.
+
+## Resume a failed generation
+
+Run the same specification again with the same output directory. Each invocation makes at most one call for each eligible requirement. There is no timer or automatic retry loop. The initial call and two retries are available by default. Set `extensions.factory.max_retries_per_stage` to `0` to disable retries.
+
+- A fresh run can retry `llm_unavailable`, `llm_empty_response`, `generation_failed` or `generation_error`. Malformed responses, mismatched tasks and invalid artifacts stay failed. Pending requirements wait for Codegen without spending attempts.
+- Factory saves each attempt in `pipeline_state.json` under `define.tasks[].attempts`. A call interrupted before its result was saved spends an attempt and remains unassessed. A fresh job can retry it within the same limit. A saved failure from an older release counts as the initial attempt.
+- Successful artifacts stay in task order. A change to the file or its companion spec blocks further generation and delivery. A full set of current files still requires a fresh review.
+
+For tracked work, use a fresh task ID for a new attempt. Replaying an earlier ID cannot spend another generation attempt on that requirement. The nested gate retains the historical decision. When no new generation failed, a retained failure returns `task.skipped` to the engine. The gate’s `:evidence` reports `:generation_attempts` and `:generation_failures` from the current invocation alongside the overall task counts.
+
+Use one process per output directory. Within one process, an overlapping run for that directory immediately returns an unassessed gate with `:already_running`. Other directories remain independent.
 
 ## Configuration
 
+Factory reads the native `extensions.factory` settings. Move any previous top-level `factory` options under `extensions`.
+
 ```yaml
-factory:
-  satisfaction_threshold: 0.8
-  output_dir: tmp/factory
-  max_retries_per_stage: 2
+extensions:
+  factory:
+    satisfaction_threshold: 0.8
+    max_retries_per_stage: 2
+    output_dir: tmp/factory
+    score_weights:
+      completeness: 0.35
+      correctness: 0.35
+      quality: 0.20
+      security: 0.10
 ```
 
 ## License

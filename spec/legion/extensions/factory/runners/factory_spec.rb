@@ -3,7 +3,7 @@
 require 'legion/extensions/factory/runners/factory'
 
 RSpec.describe Legion::Extensions::Factory::Runners::Factory do
-  let(:tmp_dir) { Dir.mktmpdir }
+  let(:tmp_dir) { Dir.mktmpdir('factory-', 'tmp') }
   let(:spec_path) { File.join(tmp_dir, 'spec.md') }
 
   before do
@@ -12,11 +12,128 @@ RSpec.describe Legion::Extensions::Factory::Runners::Factory do
 
   after { FileUtils.remove_entry(tmp_dir) }
 
+  it 'keeps the two file-based operations local and private implementation out of registration' do
+    expect(described_class.public_instance_methods(false)).to contain_exactly(:run_pipeline, :pipeline_status)
+    expect(described_class.skip_routes).to contain_exactly(:run_pipeline, :pipeline_status)
+    expect(described_class.methods(false)).not_to include(:skip_routes, :with_pipeline)
+    expect(Legion::Extensions::Factory.remote_invocable?).to be(false)
+    expect(Legion::Extensions::Factory.mcp_tools?).to be(false)
+  end
+
   describe '.run_pipeline' do
-    it 'runs the full pipeline and returns success' do
+    it 'reports an unassessed delivery if the host lacks Codegen' do
       result = described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir)
-      expect(result[:success]).to be true
+      expect(result).to include(success: false, status: :unassessed)
+      expect(result[:gate_result]).to include(pass: false, reason: :codegen_unavailable)
       expect(result[:stages_completed]).to eq(4)
+    end
+
+    it 'skips an unassessed tracked delivery and preserves the stored reason' do
+      result = described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, task_id: 22)
+      expect(result).to include(success: false, status: 'task.skipped')
+      expect(result[:gate_result]).to include(status: :unassessed, pass: false, aggregate: nil, reason: :codegen_unavailable)
+      expect(described_class.pipeline_status(output_dir: tmp_dir)[:gate_result]).to eq(result[:gate_result])
+    end
+
+    context 'with Codegen loaded' do
+      include_context 'local codegen artifacts'
+      include_context 'measured validator review'
+
+      it 'accepts only an in-process review for the generated artifacts' do
+        result = described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, task_id: 10) do |artifacts:|
+          expect(artifacts.map { |entry| entry[:generation_id] }).to eq(%w[gen_1 gen_2])
+          review
+        end
+        expect(result).to include(success: true, status: :passed)
+        expect(result[:gate_result]).to include(pass: true, aggregate: 0.9028)
+        expect(described_class.pipeline_status(output_dir: tmp_dir)[:gate_result]).to eq(result[:gate_result])
+      end
+
+      it 'charges only genuine generation failures across task replays and budget exhaustion' do
+        File.write(spec_path, "# Test\n## Requirements\n- First\n")
+        expect(codegen).to receive(:generate).exactly(3).times.and_return(success: false, reason: :llm_unavailable)
+        args = { spec_path: spec_path, output_dir: tmp_dir, max_retries: 20 }
+        Legion::Settings.with_overlay(extensions: { factory: { max_retries_per_stage: 2 } }) do
+          events = [21, 21, 22, 21, 22, 23, 24].map { |task_id| described_class.run_pipeline(**args, task_id: task_id) }
+          expect(events.map { |row| row[:status] }).to eq([:failed, 'task.skipped', :failed, 'task.skipped', 'task.skipped', :failed, 'task.skipped'])
+          expect(events.map { |row| row.dig(:gate_result, :evidence, :generation_attempts) }).to eq([1, 0, 1, 0, 0, 1, 0])
+          expect(events.map { |row| row[:gate_result] }).to all(include(status: :failed, reason: :generation_failed))
+        end
+      end
+
+      it 'holds a previous generation failure when retries are disabled' do
+        File.write(spec_path, "# Test\n## Requirements\n- First\n")
+        expect(codegen).to receive(:generate).once.and_return(success: false, reason: :generation_error)
+        Legion::Settings.with_overlay(extensions: { factory: { max_retries_per_stage: 0 } }) do
+          expect(described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, task_id: 1)[:status]).to eq(:failed)
+          expect(described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, task_id: 2)[:status]).to eq('task.skipped')
+          expect(described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir)[:status]).to eq(:failed)
+        end
+      end
+
+      it 'does not repeat a terminal generator rejection' do
+        File.write(spec_path, "# Test\n## Requirements\n- First\n")
+        expect(codegen).to receive(:generate).once.and_return(success: false, reason: :invalid_artifact)
+        expect(described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, task_id: 14)[:status]).to eq(:failed)
+        repeated = described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, task_id: 15)
+        expect(repeated).to include(success: false, status: 'task.skipped')
+        expect(repeated[:gate_result]).to include(reason: :generation_failed, status: :failed)
+      end
+
+      it 'skips a busy output directory without blocking an independent one' do
+        File.write(spec_path, "# Test\n## Requirements\n- First\n")
+        calls = 0
+        overlapping = []
+        allow(codegen).to receive(:generate) do
+          calls += 1
+          if calls == 1
+            %w[. . other].each_with_index do |folder, index|
+              overlapping << described_class.run_pipeline(spec_path: spec_path, output_dir: File.join(tmp_dir, folder), task_id: 40 + index)
+            end
+          end
+          { success: false, reason: :llm_unavailable }
+        end
+
+        expect(described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, task_id: 30)[:status]).to eq(:failed)
+        expect(overlapping.map { |row| row[:status] }).to eq(['task.skipped', 'task.skipped', :failed])
+        expect(overlapping[0].dig(:gate_result, :reason)).to eq(:already_running)
+        expect(calls).to eq(2)
+      end
+
+      it 'does not count a retained terminal failure again after a different task succeeds' do
+        calls = []
+        allow(codegen).to receive(:generate).and_wrap_original do |original, gap:|
+          calls << gap[:id]
+          next { success: false, reason: :invalid_artifact } if gap[:id] == 1
+          next { success: false, reason: :llm_empty_response } if calls.length == 2
+
+          original.call(gap: gap)
+        end
+
+        expect(described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, task_id: 71)[:status]).to eq(:failed)
+        result = described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, task_id: 72)
+        expect(result[:status]).to eq('task.skipped')
+        expect(calls).to eq([1, 2, 2])
+        expect(result.dig(:gate_result, :evidence)).to include(tasks_completed: 1, tasks_failed: 1, generation_attempts: 1, generation_failures: 0)
+      end
+
+      it 'ignores a claimed review, counts and threshold in the request payload' do
+        result = described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, review_result: review,
+                                              tasks_completed: 42, tasks_total: 42, threshold: 0)
+        expect(result).to include(success: false, status: :unassessed)
+        expect(result[:gate_result]).to include(pass: false, aggregate: nil, reason: :missing_checks)
+      end
+
+      it 'distinguishes a withheld assessment from measured failure on the same tracked artifacts' do
+        args = { spec_path: spec_path, output_dir: tmp_dir, task_id: 23 }
+        held = described_class.run_pipeline(**args) { review.merge(status: :unassessed, success: false, verdict: 'rejected') }
+        expect(held).to include(success: false, status: 'task.skipped')
+        expect(held[:gate_result]).to include(status: :unassessed, reason: :validation_unassessed, aggregate: nil)
+
+        rejected = described_class.run_pipeline(**args) { review.merge(status: :failed, success: false, verdict: 'rejected') }
+        expect(rejected).to include(success: false, status: :failed)
+        expect(rejected[:gate_result]).to include(status: :failed, reason: :validation_failed)
+      end
     end
 
     it 'returns error for missing spec' do

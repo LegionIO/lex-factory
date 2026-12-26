@@ -1,11 +1,19 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/factory/version'
-require_relative 'factory/helpers/constants'
-require_relative 'factory/helpers/spec_parser'
-require_relative 'factory/helpers/quality_gate'
-require_relative 'factory/pipeline_runner'
-require_relative 'factory/runners/factory'
+require 'legion/extensions/factory/settings'
+require 'legion/extensions/factory/helpers/spec_parser'
+require 'legion/extensions/factory/helpers/spec_writer'
+require 'legion/extensions/factory/helpers/checkout_delivery'
+require 'legion/extensions/factory/pipeline_runner'
+require 'legion/extensions/factory/runners/factory'
+
+if defined?(Legion::Transport::Exchange)
+  require 'legion/extensions/factory/transport/exchanges/factory'
+  require 'legion/extensions/factory/transport/queues/factory'
+end
+
+require 'legion/extensions/factory/actors/factory'
 
 module Legion
   module Extensions
@@ -24,6 +32,8 @@ module Legion
         def remote_invocable?
           false
         end
+
+        def mcp_tools?(**) = false
       end
     end
   end

@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.1.11] - 2026-12-26
+
+### Fixed
+- Produce trusted Validator review closures for task-chain deliveries when the host Validator is loaded.
+- Deliver only into an existing clean checkout, creating and verifying a factory branch without clone or worktree materialization.
+
+## [0.1.10] - 2026-12-26
+
+
+### Added
+- Route work items into the Factory task chain, derive specifications from issue work items, and retain one pull-request reference after a passing delivery gate.
+
+## [0.1.9] - 2026-12-24
+
+### Fixed
+- Keep missing dimensions unscored in `QualityGate.score`. Normalize over observed dimensions and retain measured zeroes. Pipeline delivery still requires a verified project review.
+
+## [0.1.8] - 2026-12-24
+
+### Fixed
+- Resume transient Codegen failures on an explicit later run within the configured retry budget. Keep successful files, digests and previous attempts through restarts.
+- Signal `task.skipped` for a retained failure when no new generation failed. A genuine second failure still reaches Learning.
+- Save checkpoints atomically around generation. A concurrent call for the same output directory returns immediately without starting duplicate work.
+
+## [0.1.7] - 2026-12-24
+
+### Fixed
+- Honor exact ties at the delivery threshold and retain extra score precision when rounding would contradict the decision.
+- Withhold delivery on interrupted or incomplete approvals. Keep genuine failures, including errors outside examples, distinct from missing evidence or absent scoring weight.
+
+## [0.1.6] - 2026-12-24
+
+### Fixed
+- Report tracked, unassessed deliveries as `task.skipped` to the job engine. Keep the original gate status and reason in the saved state and standalone response.
+
+## [0.1.5] - 2026-12-24
+
+### Changed
+- Factory leaves tasks pending when Codegen is unavailable and counts distinct, nonempty output files during generation.
+- Delivery uses verified task counts and Validator checks. Missing evidence produces an unassessed result. Failed checks block delivery even when the weighted score clears the threshold.
+- `run_pipeline` returns the measured gate and reports success only on passing delivery. Resuming a run requires a fresh review and unchanged artifacts.
+- Standalone loads use the installed Legion helpers. Configure policy under `extensions.factory`.
+
 ## [0.1.4] - 2026-03-30
 
 ### Changed
