@@ -274,8 +274,10 @@ module Legion
           return { status: :failed, reason: :no_artifacts } if files.empty?
 
           git = Legion::Extensions::Exec::Runners::Git
-          staged = git.add(path: workspace, files: files)
-          return { status: :failed, reason: :stage_failed, error: git_error(staged) } unless staged[:success]
+          target_error = verify_target_artifacts(artifacts: artifacts, files: files, workspace: workspace, git: git)
+          return { status: :failed, reason: target_error } if target_error
+
+          git.add(path: workspace, files: files)
 
           committed = git.commit(path: workspace, message: "factory: #{work_item[:title]}")
           unless committed[:success] || committed[:stderr].to_s.include?('nothing to commit')
@@ -398,6 +400,15 @@ module Legion
           end.uniq
         end
 
+        def verify_target_artifacts(artifacts:, files:, workspace:, git:)
+          targets = artifacts.filter_map { |artifact| artifact[:target_path] }.uniq
+          return if targets.empty?
+          return :target_not_copied unless (targets - files).empty?
+
+          diff = git.diff(path: workspace, files: targets)
+          :target_not_changed unless diff[:success] && !diff[:stdout].to_s.strip.empty?
+        end
+
         def codegen_available?
           # Codegen is an optional extension loaded by the host.
           defined?(Legion::Extensions::Codegen::Runners::FromGap) &&
@@ -431,6 +442,11 @@ module Legion
           gap ||= { id: task[:id], type: :runner_method, intent: task[:requirement] } unless @work_item.is_a?(Hash)
           return fail_task(task, :target_path_missing) unless gap
 
+          if gap[:type] == :existing_file
+            target = gap[:target_sources][task[:id] - 1] || gap[:target_sources].last
+            gap = gap.merge(target_sources: [target], target_paths: [target[:path]])
+          end
+
           result = Legion::Extensions::Codegen::Runners::FromGap.generate(gap: gap)
           return fail_task(task, :invalid_response) unless result.is_a?(Hash) && [true, false].include?(result[:success])
           return fail_task(task, :invalid_response) if result.key?(:gap_id) && result[:gap_id] != task[:id]
@@ -456,7 +472,7 @@ module Legion
           return if artifacts.any? { |entry| entry[:generation_id] == id || ::File.identical?(entry[:file_path], path) }
           return unless spec.nil? || artifact_file?(spec)
 
-          artifact = result.slice(:generation_id, :tier, :file_path, :spec_path)
+          artifact = result.slice(:generation_id, :tier, :file_path, :spec_path, :target_path)
           artifact[:sha256] = ::Digest::SHA256.file(path).hexdigest
           artifact[:spec_sha256] = ::Digest::SHA256.file(spec).hexdigest if spec
           artifact

@@ -35,6 +35,64 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
     expect(gap[:target_sources].first[:source]).to include('module Legion')
   end
 
+  it 'preserves the target path in a generated artifact' do
+    path = File.join(tmp_dir, 'generated.rb')
+    File.write(path, "# frozen_string_literal: true\n")
+
+    artifact = runner.send(
+      :generated_artifact,
+      { generation_id: 'gen_1', tier: :existing_file, file_path: path, target_path: 'lib/legion/data.rb' },
+      []
+    )
+
+    expect(artifact[:target_path]).to eq('lib/legion/data.rb')
+  end
+
+  it 'assigns distinct target files to the first issue requirements' do
+    runner.instance_variable_set(
+      :@work_item,
+      {
+        repo:        { name: 'legion-data' },
+        description: 'Edit `lib/legion/data.rb` and `lib/legion/data/connection.rb`.'
+      }
+    )
+    codegen = Module.new
+    gaps = []
+    codegen.define_singleton_method(:generate) { |gap:| gap }
+    stub_const('Legion::Extensions::Codegen', Module.new)
+    stub_const('Legion::Extensions::Codegen::Runners', Module.new)
+    stub_const('Legion::Extensions::Codegen::Runners::FromGap', codegen)
+    allow(codegen).to receive(:generate) do |gap:|
+      gaps << gap
+      { success: false, reason: :llm_unavailable }
+    end
+
+    runner.send(:run_codegen_task, { id: 1, requirement: 'First' }, [])
+    runner.send(:run_codegen_task, { id: 2, requirement: 'Second' }, [])
+
+    expect(gaps.map { |gap| gap[:target_paths].first }).to eq(
+      ['lib/legion/data.rb', 'lib/legion/data/connection.rb']
+    )
+  end
+
+  it 'copies an existing-file artifact to its target path, not the generated basename' do
+    source = File.join(tmp_dir, 'gen_edit.rb')
+    workspace = Dir.mktmpdir('workspace-', 'tmp')
+    File.write(source, "# frozen_string_literal: true\n")
+
+    files = runner.send(
+      :copy_artifacts,
+      artifacts: [{ file_path: source, target_path: 'lib/legion/data.rb' }],
+      workspace: workspace
+    )
+
+    expect(files).to eq(['lib/legion/data.rb'])
+    expect(File).to exist(File.join(workspace, 'lib/legion/data.rb'))
+    expect(File).not_to exist(File.join(workspace, 'gen_edit.rb'))
+  ensure
+    FileUtils.remove_entry(workspace) if workspace && File.directory?(workspace)
+  end
+
   it 'distinguishes finishing four stages from passing delivery' do
     result = runner.run
     expect(result).to include(success: false, status: :unassessed, stages_completed: 4)
