@@ -175,7 +175,8 @@ module Legion
           state = task[:status].to_s
           return true if state == 'pending'
           return false unless %w[failed interrupted].include?(state)
-          return false if state == 'failed' && !%w[llm_unavailable llm_empty_response generation_failed generation_error].include?(task[:reason].to_s)
+          return false if state == 'failed' && !%w[llm_unavailable llm_empty_response generation_failed generation_error
+                                                   cross_file_api_mismatch].include?(task[:reason].to_s)
 
           attempts = task[:attempts]
           return false unless @max_retries.is_a?(Integer) && attempts.size.between?(1, @max_retries)
