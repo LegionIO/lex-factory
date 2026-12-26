@@ -462,12 +462,22 @@ module Legion
 
           # Sibling targets are visible to every task so a cross-file edit can call
           # the APIs the sibling files actually define; an earlier task's proposal
-          # replaces the on-disk sibling source when one exists.
+          # replaces the on-disk sibling source when one exists, annotated with the
+          # API names its rewrite removed from and added to the on-disk file.
           sources = [primary]
           issue_sibling_target_paths(relative).each do |sibling|
-            source = proposed_target_source(artifacts: artifacts, relative: sibling) ||
-                     issue_target_source(root: root, relative: sibling)
-            sources << source if source
+            disk = issue_target_source(root: root, relative: sibling)
+            next unless disk
+
+            proposed = proposed_target_source(artifacts: artifacts, relative: sibling)
+            if proposed
+              delta = sibling_api_delta(disk[:source], proposed[:source])
+              proposed[:api_removed] = delta[:removed] if delta[:removed].any?
+              proposed[:api_added] = delta[:added] if delta[:added].any?
+              sources << proposed
+            else
+              sources << disk
+            end
           end
 
           {
@@ -497,6 +507,27 @@ module Legion
           return unless artifact
 
           { path: relative, source: ::File.read(artifact[:file_path]) }
+        end
+
+        # Mirrors lex-codegen's FromGap#defined_method_names: the public API names a
+        # file defines (def lines + attr accessors), for annotating sibling proposals.
+        def defined_api_names(source)
+          text = source.to_s
+          names = text.scan(/^ *def (?:self\.)?([a-z_]\w*[?!]?)/).flatten
+          text.scan(/^ *m?attr_(?:read|write|accessor)s? +(.*)$/).each do |decl|
+            decl.split(',').each do |name|
+              candidate = name.strip.delete_prefix(':')
+              names << candidate if candidate.match?(/\A[a-z_]\w*[?!]?\z/)
+            end
+          end
+          names.uniq
+        end
+
+        def sibling_api_delta(disk_source, proposed_source)
+          disk = defined_api_names(disk_source)
+          proposed = defined_api_names(proposed_source)
+
+          { added: (proposed - disk), removed: (disk - proposed) }
         end
 
         # Host-configured chat options for issue codegen (e.g. an output-token budget

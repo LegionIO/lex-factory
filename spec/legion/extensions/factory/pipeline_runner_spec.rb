@@ -79,6 +79,34 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
     expect(gap[:target_sources].last[:source]).to include('module Legion')
   end
 
+  it 'annotates a sibling proposal with the API it removed from and added to disk' do
+    runner.instance_variable_set(
+      :@work_item,
+      {
+        repo:        { name: 'legion-data' },
+        description: 'Edit `lib/legion/data.rb` and `lib/legion/data/connection.rb`.'
+      }
+    )
+    root = Legion::Extensions::Factory.settings[:checkout_root].to_s
+    disk_source = File.read(File.join(root, 'legion-data', 'lib', 'legion', 'data.rb'))
+    removed = disk_source.scan(/^ *def (?:self\.)?([a-z_]\w*[?!]?)/).flatten.first
+    proposal = File.join(tmp_dir, 'proposed_data.rb')
+    File.write(
+      proposal,
+      disk_source.lines.reject { |line| line.start_with?(/^ *def (?:self\.)?#{removed}/) }.join + "def factory_delta_probe\nend\n"
+    )
+
+    gap = runner.send(
+      :issue_codegen_gap,
+      task:      { id: 2, target_path: 'lib/legion/data/connection.rb', requirement: 'Second' },
+      artifacts: [{ generation_id: 'gen_1', file_path: proposal, target_path: 'lib/legion/data.rb' }]
+    )
+
+    sibling = gap[:target_sources].find { |source| source[:path] == 'lib/legion/data.rb' }
+    expect(sibling[:api_removed]).to include(removed)
+    expect(sibling[:api_added]).to include('factory_delta_probe')
+  end
+
   it 'slices host-configured codegen chat options from settings' do
     from_gap = Module.new do
       def self.generate(**)
