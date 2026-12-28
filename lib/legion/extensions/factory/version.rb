@@ -3,7 +3,7 @@
 module Legion
   module Extensions
     module Factory
-      VERSION = '0.1.12'
+      VERSION = '0.1.13'
     end
   end
 end

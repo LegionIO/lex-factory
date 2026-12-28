@@ -187,6 +187,8 @@ module Legion
         def attempt_generation(task:, artifacts:)
           history = task[:attempts] ||= []
           task.delete(:reason)
+          task.delete(:error)
+          task.delete(:missing_methods)
           task[:status] = :started
           # Claim the attempt before calling Codegen. An interruption must still spend that call.
           history << { task_id: @task_id, status: :started }.compact
@@ -194,7 +196,7 @@ module Legion
           @generation_attempts += 1
           log.debug { "operation=factory_generation task_id=#{@task_id} requirement=#{task[:id]} attempt=#{history.size}" }
           run_codegen_task(task, artifacts)
-          history.last.merge!(task.slice(:status, :reason))
+          history.last.merge!(task.slice(:status), bounded_repair_diagnostics(evidence: task))
           @generation_failures += 1 if task[:status] == :failed
           checkpoint
         end
@@ -480,10 +482,42 @@ module Legion
             end
           end
 
-          {
+          gap = {
             id: task[:id], type: :existing_file, intent: task[:requirement],
             repro: @work_item[:description].to_s, target_sources: sources, target_paths: [relative]
           }
+          feedback = issue_repair_feedback(task: task)
+          gap[:repair_feedback] = feedback unless feedback.empty?
+          gap
+        end
+
+        def issue_repair_feedback(task:)
+          Array(task[:attempts]).each_with_index.filter_map do |attempt, index|
+            next unless attempt.is_a?(Hash) && attempt[:status].to_s == 'failed'
+
+            diagnostics = bounded_repair_diagnostics(evidence: attempt)
+            next unless diagnostics[:reason]
+
+            { attempt: index + 1, status: 'failed', **diagnostics }
+          end.last(3)
+        end
+
+        def bounded_repair_diagnostics(evidence:)
+          diagnostics = {}
+          reason = evidence[:reason]
+          if reason.is_a?(String) || reason.is_a?(Symbol)
+            reason = reason.to_s
+            diagnostics[:reason] = reason if reason.valid_encoding? && reason.bytesize.between?(1, 128)
+          end
+          error = evidence[:error]
+          diagnostics[:error] = error.byteslice(0, 4096).scrub('') if error.is_a?(String) && error.valid_encoding?
+          missing = evidence[:missing_methods]
+          if missing.is_a?(Array)
+            diagnostics[:missing_methods] = missing.select do |name|
+              name.is_a?(String) && name.valid_encoding? && name.bytesize.between?(1, 128)
+            end.first(16)
+          end
+          diagnostics
         end
 
         def issue_sibling_target_paths(primary)
@@ -547,6 +581,9 @@ module Legion
           result = Legion::Extensions::Codegen::Runners::FromGap.generate(gap: gap, **codegen_chat_options)
           return fail_task(task, :invalid_response) unless result.is_a?(Hash) && [true, false].include?(result[:success])
           return fail_task(task, :invalid_response) if result.key?(:gap_id) && result[:gap_id] != task[:id]
+
+          diagnostics = record_generation_evidence(task: task, result: result)
+          task.merge!(diagnostics.slice(:error, :missing_methods)) unless result[:success]
           return fail_task(task, result[:reason] || :generation_failed) unless result[:success]
           return fail_task(task, :target_path_mismatch) if task[:target_path] && result[:target_path] != task[:target_path]
 
@@ -558,6 +595,12 @@ module Legion
         rescue IOError, SystemCallError, RuntimeError => e
           handle_exception(e, level: :warn, operation: :run_codegen_task, task_id: task[:id])
           fail_task(task, :generation_error)
+        end
+
+        def record_generation_evidence(task:, result:)
+          evidence_key = "#{task[:id]}_#{Array(task[:attempts]).size}"
+          @context[:raw_generation_evidence] ||= {}
+          @context[:raw_generation_evidence][evidence_key] = result.slice(:success).merge(bounded_repair_diagnostics(evidence: result))
         end
 
         def fail_task(task, reason)

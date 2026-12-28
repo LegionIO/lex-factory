@@ -263,6 +263,21 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
       expect(task[:attempts]).to eq([{ status: 'failed', reason: 'llm_unavailable' }, { status: 'completed' }])
     end
 
+    it 'preserves bounded failure diagnostics across a restart without attributing them to a later attempt' do
+      responses = [{ success: false, reason: :cross_file_api_mismatch, missing_methods: ['lease_limit', 'x' * 129] },
+                   { success: false, reason: :invalid_ruby, error: 'syntax error' }]
+      allow(codegen).to receive(:generate).and_return(*responses)
+      expect(runner.run[:status]).to eq(:failed)
+      resumed = described_class.new(spec_path: spec_path, output_dir: tmp_dir, max_retries: 1)
+      expect(resumed.run[:status]).to eq(:failed)
+      task = state.dig(:define, :tasks, 0)
+      expect(task[:attempts]).to eq([{ status: 'failed', reason: 'cross_file_api_mismatch', missing_methods: ['lease_limit'] },
+                                     { status: 'failed', reason: 'invalid_ruby', error: 'syntax error' }])
+      expect(task).not_to have_key(:missing_methods)
+      evidence_key = :"#{task[:id]}_1"
+      expect(state.dig(:raw_generation_evidence, evidence_key)).to include(missing_methods: ['lease_limit'])
+    end
+
     it 'resumes an older recorded failure without a new retry allowance' do
       expect(codegen).to receive(:generate).twice.and_return(success: false, reason: :llm_empty_response)
       expect(runner.run[:status]).to eq(:failed)

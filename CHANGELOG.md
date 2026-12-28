@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.13] - 2026-12-28
+
+### Fixed
+- Preserve bounded native Codegen diagnostics with the failed attempt and supply the last three failures to the next existing-file repair. Clear stale diagnostics before starting each attempt.
+
 ## [0.1.12] - 2026-12-26
 
 ### Added
