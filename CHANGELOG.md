@@ -2,7 +2,12 @@
 
 ## [0.1.12] - 2026-12-26
 
+### Added
+- Give each issue task the other target files, preferring earlier proposals and identifying methods and attributes they added or removed.
+- Accept host chat options through `extensions.factory.codegen_chat` and retry generation on invalid Ruby or cross-file API mismatches.
+
 ### Fixed
+- Keep the native pipeline subscription consumable and let reviewed target manifests override paths parsed from issues.
 - Generate one existing-file proposal per reviewed issue target and reject mismatched output paths.
 - Allow hosts to retain proposals without checking out, reviewing or publishing code until issue-specific probes run.
 

@@ -93,7 +93,7 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
     proposal = File.join(tmp_dir, 'proposed_data.rb')
     File.write(
       proposal,
-      disk_source.lines.reject { |line| line.start_with?(/^ *def (?:self\.)?#{removed}/) }.join + "def factory_delta_probe\nend\n"
+      "#{disk_source.lines.reject { |line| line.start_with?(/^ *def (?:self\.)?#{removed}/) }.join}def factory_delta_probe\nend\n"
     )
 
     gap = runner.send(
