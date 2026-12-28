@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.14] - 2026-12-28
+
+### Added
+- Declare bounded generation, validation, incomplete-task and threshold failure codes for the host's technical outcome observer without publishing gate details or result bodies.
+- Preserve existing skipped/unassessed and retained-attempt semantics; a diagnostic code does not create another generation attempt or authorize a repair.
+
 ## [0.1.13] - 2026-12-28
 
 ### Fixed

@@ -20,6 +20,10 @@ module Legion
             definition :run_pipeline,
                        desc: 'Generate artifacts from a local specification or work item and report the delivery gate.',
                        remote_invocable: false, mcp_exposed: false,
+                       outcome_code: {
+                         path:   %i[gate_result reason],
+                         values: %w[generation_failed validation_failed incomplete_tasks below_threshold]
+                       },
                        inputs: {
                          spec_path:  { type: :string, required: false },
                          output_dir: { type: :string, required: false },

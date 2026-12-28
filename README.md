@@ -25,6 +25,13 @@ status = factory.pipeline_status(output_dir: 'tmp/factory')
 
 When the job engine supplies a `task_id`, an unassessed delivery returns `status: 'task.skipped'` so missing evidence earns no credit or penalty. The standalone call keeps `status: :unassessed`. In both cases `result[:gate_result][:status]` stays `:unassessed`, with the reason preserved. Measured failures remain failures.
 
+With Core 1.9.82, the function definition opts into `generation_failed`,
+`validation_failed`, `incomplete_tasks` and `below_threshold` outcome codes.
+The host publishes only that bounded identifier and its task reference, not the
+gate body, output directory or specification. Tasker 0.4.11 and Learning 0.1.23
+preserve the diagnostic through committed delivery and local learning.
+Skipped, unassessed and reused attempts keep their existing status.
+
 ## Measuring a review
 
 A trusted Ruby caller can supply a block. It receives an artifact list with task IDs, generation IDs, paths and SHA-256 digests. Return the review for those exact artifacts from `Legion::Extensions::Validator::Helpers::QualityGate.measure(verification:)` or from Validator's `work_item[:pipeline][:review_result]`. Use only previously reviewed projects and checks approved for local execution. Request fields such as `review_result` and `threshold` cannot approve a delivery.
