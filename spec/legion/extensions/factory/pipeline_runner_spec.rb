@@ -6,6 +6,7 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
   subject(:runner) { described_class.new(spec_path: spec_path, output_dir: tmp_dir) }
 
   include_context 'measured validator review'
+  include_context 'issue checkout fixtures'
 
   let(:tmp_dir) { Dir.mktmpdir('factory-', 'tmp') }
   let(:spec_path) { File.join(tmp_dir, 'spec.md') }

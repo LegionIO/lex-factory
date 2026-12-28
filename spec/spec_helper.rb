@@ -47,6 +47,50 @@ RSpec.shared_context 'local codegen artifacts' do
   before { stub_const('Legion::Extensions::Codegen::Runners::FromGap', codegen) }
 end
 
+RSpec.shared_context 'issue checkout fixtures' do
+  let(:checkout_root_dir) { Dir.mktmpdir('factory-checkout-', 'tmp') }
+
+  before do
+    repo_dir = File.join(checkout_root_dir, 'legion-data')
+    data_dir = File.join(repo_dir, 'lib', 'legion', 'data')
+    FileUtils.mkdir_p(data_dir)
+    File.write(File.join(repo_dir, 'lib', 'legion', 'data.rb'), <<~RUBY)
+      # frozen_string_literal: true
+
+      module Legion
+        module Data
+          def self.connect
+            # establish connection
+          end
+
+          def self.disconnect
+            # close connection
+          end
+        end
+      end
+    RUBY
+    File.write(File.join(data_dir, 'connection.rb'), <<~RUBY)
+      # frozen_string_literal: true
+
+      module Legion
+        module Data
+          class Connection
+            def initialize
+              # init
+            end
+          end
+        end
+      end
+    RUBY
+    root = checkout_root_dir
+    allow(Legion::Extensions::Factory).to receive(:settings).and_wrap_original do |original, **args|
+      original.call(**args).merge(checkout_root: root)
+    end
+  end
+
+  after { FileUtils.remove_entry(checkout_root_dir) }
+end
+
 RSpec.configure do |config|
   config.expect_with :rspec do |expectations|
     expectations.include_chain_clauses_in_custom_matcher_descriptions = true
