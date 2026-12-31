@@ -2,6 +2,7 @@
 
 source 'https://rubygems.org'
 gemspec
+gem 'lex-exec', '>= 0.1.25'
 gem 'rake'
 gem 'rspec'
 gem 'rubocop'

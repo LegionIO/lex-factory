@@ -1,19 +1,24 @@
 # frozen_string_literal: true
 
+require 'legion/logging'
+
 module Legion
   module Extensions
     module Factory
       module Helpers
         module SpecParser
-          module_function
+          extend Legion::Logging::Helper
 
-          def parse(file_path:)
-            return { success: false, error: 'file not found' } unless ::File.exist?(file_path)
+          extend self
+
+          def parse(file_path:, **)
+            return { success: false, error: 'file not found' } unless ::File.file?(file_path)
 
             content = ::File.read(file_path)
             title = extract_title(content)
             sections = extract_sections(content)
             code_blocks = extract_code_blocks(content)
+            log.debug { "operation=factory_spec_parse status=parsed bytes=#{content.bytesize} sections=#{sections.size} code_blocks=#{code_blocks.size}" }
 
             {
               success:     true,
@@ -23,11 +28,12 @@ module Legion
               code_blocks: code_blocks,
               raw:         content
             }
-          rescue StandardError => e
+          rescue IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :parse_spec)
             { success: false, error: e.message }
           end
 
-          def raw_content(file_path:)
+          def raw_content(file_path:, **)
             ::File.read(file_path)
           end
 
@@ -62,8 +68,6 @@ module Legion
             end
             blocks
           end
-
-          private_class_method :extract_title, :extract_sections, :extract_code_blocks
         end
       end
     end
