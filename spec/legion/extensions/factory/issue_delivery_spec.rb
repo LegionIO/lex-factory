@@ -287,7 +287,9 @@ RSpec.describe 'Factory issue delivery' do
       raise IOError, 'verification interrupted'
     end
     stub_const('Legion::Extensions::Validator::Helpers::TestRunner', test_runner)
-    stub_const('Legion::Extensions::Validator::Helpers::QualityGate', Module.new)
+    quality_gate = Module.new
+    quality_gate.define_singleton_method(:measure) { |**| raise 'measurement must not run after an interrupted verifier' }
+    stub_const('Legion::Extensions::Validator::Helpers::QualityGate', quality_gate)
     result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(
       work_item: work_item.merge(config: { validation: { enabled: true } }), output_dir: tmp_dir
     )
@@ -516,6 +518,39 @@ RSpec.describe 'Factory issue delivery' do
       expect(pr_calls).to be_empty
       local = runner.run_pipeline(work_item: request, output_dir: tmp_dir) { review }
       expect(local).to include(success: true, delivery: { status: :not_requested })
+    end
+  end
+
+  it 'keeps the released missing-method Validator shape unassessed without checkout effects' do
+    # Published 0.1.0 defines these modules but neither required measured method.
+    stub_const('Legion::Extensions::Validator::Helpers::TestRunner', Module.new)
+    stub_const('Legion::Extensions::Validator::Helpers::QualityGate', Module.new)
+    result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(
+      work_item: work_item.merge(config: { validation: { enabled: true } }), task_id: 'legacy-validator', output_dir: tmp_dir
+    )
+
+    expect(result).to include(success: false, status: 'task.skipped')
+    expect(result[:gate_result]).to include(status: :unassessed, reason: :missing_checks)
+    expect(commands.grep(/\Agit (?:checkout|add|commit|push) /)).to be_empty
+    expect(pr_calls).to be_empty
+  end
+
+  [RuntimeError, NoMethodError].each do |error_class|
+    it "preserves #{error_class} raised inside an available Validator method" do
+      test_runner = Module.new
+      test_runner.define_singleton_method(:verify_project) { |**| raise error_class, 'available validator failed' }
+      quality_gate = Module.new
+      quality_gate.define_singleton_method(:measure) { |**| raise 'measurement must not run after a verifier error' }
+      stub_const('Legion::Extensions::Validator::Helpers::TestRunner', test_runner)
+      stub_const('Legion::Extensions::Validator::Helpers::QualityGate', quality_gate)
+
+      expect do
+        Legion::Extensions::Factory::Runners::Factory.run_pipeline(
+          work_item: work_item.merge(config: { validation: { enabled: true } }), output_dir: tmp_dir
+        )
+      end.to raise_error(error_class, 'available validator failed')
+      expect(commands.grep(/\Agit (?:add|commit|push) /)).to be_empty
+      expect(pr_calls).to be_empty
     end
   end
 end

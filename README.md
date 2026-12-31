@@ -4,7 +4,7 @@ Factory turns Markdown requirements into generation tasks and reports whether th
 
 ## Setup
 
-Use Ruby 3.4 or later. Add `gem 'lex-factory'` to the host's Gemfile and run `bundle install`. Load `lex-codegen` in the host for generation. For measured review, use a `lex-validator` version that provides `Helpers::QualityGate.measure` and trusted local project verification.
+Use Ruby 3.4 or later. Add `gem 'lex-factory'` to the host's Gemfile and run `bundle install`. Load `lex-codegen` in the host for generation. For measured review, use a `lex-validator` version that provides `Helpers::QualityGate.measure` and local `Helpers::TestRunner.verify_project`. Published legacy 0.1.0 lacks those methods and stays unassessed; an available method's runtime exception remains visible.
 
 ## Pipeline
 

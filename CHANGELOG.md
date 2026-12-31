@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.20] - 2026-12-31
+
+### Fixed
+- Check the optional Validator public measured APIs before selecting host review; legacy modules without those methods stay unassessed.
+- Preserve runtime and programming exceptions raised by available Validator methods rather than treating them as missing optional APIs.
+
 ## [0.1.19] - 2026-12-31
 
 ### Changed

@@ -546,8 +546,11 @@ module Legion
         end
 
         def trusted_validator_available?
+          # Optional measured APIs are absent from the published legacy 0.1.0 SDK.
           defined?(Legion::Extensions::Validator::Helpers::TestRunner) &&
-            defined?(Legion::Extensions::Validator::Helpers::QualityGate)
+            defined?(Legion::Extensions::Validator::Helpers::QualityGate) &&
+            Legion::Extensions::Validator::Helpers::TestRunner.respond_to?(:verify_project) &&
+            Legion::Extensions::Validator::Helpers::QualityGate.respond_to?(:measure)
         end
 
         def host_review(artifacts:, **)
