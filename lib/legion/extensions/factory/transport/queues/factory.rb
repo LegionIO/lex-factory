@@ -19,7 +19,7 @@ module Legion
             end
 
             def exchange
-              Exchanges::Factory
+              Legion::Extensions::Factory::Transport::Exchanges::Factory
             end
           end
         end

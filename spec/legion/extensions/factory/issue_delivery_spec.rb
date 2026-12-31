@@ -93,6 +93,19 @@ RSpec.describe 'Factory issue delivery' do
 
   after { FileUtils.remove_entry(tmp_dir) }
 
+  it 'records an unavailable checkout before calling Codegen or Git' do
+    allow(Legion::Extensions::Factory).to receive(:settings).and_return(Legion::Extensions::Factory.default_settings)
+    expect(codegen).not_to receive(:generate)
+    expect(Legion::Extensions::Exec::Runners::Shell).not_to receive(:execute)
+
+    result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(work_item: work_item, output_dir: tmp_dir)
+    state = Legion::JSON.load(File.read(File.join(tmp_dir, 'pipeline_state.json')))
+
+    expect(result[:success]).to be(false)
+    expect(state[:define][:tasks].first[:reason]).to eq('checkout_unavailable')
+    expect(pr_calls).to be_empty
+  end
+
   it 'derives a work-item spec and creates one pull request after a passing gate' do
     result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(
       work_item: work_item, task_id: 'task-42', output_dir: tmp_dir

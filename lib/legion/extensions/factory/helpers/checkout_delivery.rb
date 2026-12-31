@@ -12,8 +12,12 @@ module Legion
           # or dirty checkout fails the stage instead of being repaired.
           extend self
 
-          def materialize(repo:, branch:, base:, checkout_root: nil)
+          def materialize(repo:, branch:, base:, checkout_root: nil, **)
             root = checkout_root || Legion::Extensions::Factory.settings[:checkout_root]
+            unless root.is_a?(String) && ::File.directory?(root)
+              return { success: false, reason: :checkout_unavailable, error: 'configure an existing extensions.factory.checkout_root' }
+            end
+
             workspace = ::File.join(root, repo)
             return checkout_missing(workspace: workspace) unless ::File.directory?(workspace)
 
@@ -48,7 +52,7 @@ module Legion
 
           # Restore a checkout after a review or gate failure: return the copied files
           # to their recorded state and switch back to the branch the run found.
-          def revert(workspace:, files:, branch:, original_branch: nil)
+          def revert(workspace:, files:, branch:, original_branch: nil, **)
             return unless ::File.directory?(workspace)
 
             copied = Array(files).uniq

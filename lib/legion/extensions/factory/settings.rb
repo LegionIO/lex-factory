@@ -15,7 +15,9 @@ module Legion
           satisfaction_threshold: Legion::Extensions::Factory::Helpers::Constants::DEFAULT_SATISFACTION_THRESHOLD,
           max_retries_per_stage:  Legion::Extensions::Factory::Helpers::Constants::DEFAULT_MAX_RETRIES,
           proposal_only:          false,
-          checkout_root:          Legion::Extensions::Factory::Helpers::Constants::DEFAULT_CHECKOUT_ROOT
+          checkout_root:          nil,
+          manifest_dir:           nil,
+          codegen_chat:           {}
         }
       end
     end

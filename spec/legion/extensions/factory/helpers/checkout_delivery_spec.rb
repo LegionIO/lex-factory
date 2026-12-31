@@ -84,6 +84,15 @@ RSpec.describe Legion::Extensions::Factory::Helpers::CheckoutDelivery do
     expect(result).to include(success: false, reason: :checkout_missing)
   end
 
+  it 'holds an unconfigured or unavailable checkout root before invoking Git' do
+    [nil, '', File.join(root, 'missing')].each do |checkout_root|
+      result = described_class.materialize(repo: 'lex-exec', branch: branch, base: 'main', checkout_root: checkout_root, task_id: 'task-42')
+
+      expect(result).to include(success: false, reason: :checkout_unavailable)
+    end
+    expect(commands).to be_empty
+  end
+
   it 'fails when the target is not a git repository' do
     allow(shell).to receive(:execute).and_wrap_original do |original, command:, cwd:|
       next { success: false, stderr: 'not a git repository' } if command == 'git status --porcelain'

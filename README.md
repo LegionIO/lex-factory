@@ -85,6 +85,8 @@ Factory reads the native `extensions.factory` settings. Move any previous top-le
 
 For issue work, `manifest_dir` can point to reviewed `<repo>-<issue>.json` files. The `targets` array lists the existing Ruby files to edit, overriding paths parsed from the issue. For example, `legion-data-92.json` can include both the startup file and its regression spec even when the issue mentions only the startup file.
 
+Set `extensions.factory.checkout_root` to an existing directory containing the project's repository checkout before requesting issue source inspection or checkout delivery. There is no machine-specific default. An unset or unavailable root records `checkout_unavailable` on the affected task before Codegen or Git is called; checkout materialization returns that reason directly. Standalone specification generation and saved-state inspection need no checkout root.
+
 Set `proposal_only: true` to retain generated artifacts in pipeline state without running review, touching a checkout or opening a PR. The gate stays unassessed for complete but unreviewed proposals. Run the issue-specific probe and review the diff before authorizing delivery.
 
 ```yaml

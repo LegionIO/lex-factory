@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.15] - 2026-12-31
+
+### Fixed
+- Require an explicit existing checkout root for issue source inspection and checkout delivery; report `checkout_unavailable` before generation or Git operations when it is unconfigured.
+- Declare optional manifest and Codegen chat defaults, accept additional context on public work-item helpers, and qualify the Factory transport exchange constant.
+
 ## [0.1.14] - 2026-12-28
 
 ### Added

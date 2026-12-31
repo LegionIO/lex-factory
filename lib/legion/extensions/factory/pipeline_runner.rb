@@ -457,8 +457,14 @@ module Legion
           return unless relative.is_a?(String) &&
                         relative.match?(%r{\A(?:lib|spec)/[\w.-]+(?:/[\w.-]+)*\.rb\z})
 
-          root = ::File.join(Legion::Extensions::Factory.settings[:checkout_root].to_s,
-                             @work_item.dig(:repo, :name).to_s)
+          checkout_root = Legion::Extensions::Factory.settings[:checkout_root]
+          unless checkout_root.is_a?(String) && !checkout_root.strip.empty? && ::File.directory?(checkout_root)
+            return { success: false, reason: :checkout_unavailable }
+          end
+
+          root = ::File.join(checkout_root, @work_item.dig(:repo, :name).to_s)
+          return { success: false, reason: :checkout_unavailable } unless ::File.directory?(root)
+
           primary = issue_target_source(root: root, relative: relative)
           return unless primary
 
@@ -568,18 +574,20 @@ module Legion
         # sized for full-file rewrites); the router keeps choosing the model when unset.
         def codegen_chat_options
           opts = Legion::Extensions::Factory.settings[:codegen_chat]
-          return {} unless opts.is_a?(Hash) && codegen_available?
+          return {} unless opts.is_a?(Hash) && !opts.empty? && codegen_available?
 
           opts.slice(*Legion::Extensions::Codegen::Runners::FromGap::CHAT_OPTIONS)
         end
 
         def run_codegen_task(task, artifacts)
           gap = issue_codegen_gap(task: task, artifacts: artifacts)
+          return fail_task(task, :checkout_unavailable) if gap in { reason: :checkout_unavailable }
+
           gap ||= { id: task[:id], type: :runner_method, intent: task[:requirement] } unless @work_item.is_a?(Hash)
           return fail_task(task, :target_path_missing) unless gap
 
           result = Legion::Extensions::Codegen::Runners::FromGap.generate(gap: gap, **codegen_chat_options)
-          return fail_task(task, :invalid_response) unless result.is_a?(Hash) && [true, false].include?(result[:success])
+          return fail_task(task, :invalid_response) unless result in Hash[success: true | false]
           return fail_task(task, :invalid_response) if result.key?(:gap_id) && result[:gap_id] != task[:id]
 
           diagnostics = record_generation_evidence(task: task, result: result)
