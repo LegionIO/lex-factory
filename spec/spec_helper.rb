@@ -17,6 +17,13 @@ RSpec.shared_context 'measured validator review' do
   # full RSpec and RuboCop reports. A security scan was not requested.
   let(:suite) { { examples: 4, pending: 1, failures: 0, errors_outside_of_examples: 0, passed: true } }
   let(:lint) { { files: 2, offenses: 0, clean: true } }
+  let(:verification) do
+    {
+      success: true,
+      rspec:   { success: true, exit_code: 0, parsed: suite },
+      rubocop: { success: true, exit_code: 0, parsed: lint }
+    }
+  end
   let(:review) do
     {
       success:             true,

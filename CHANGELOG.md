@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.21] - 2026-12-31
+
+### Fixed
+- Restore ordinary artifact completion without unrequested checks; keep quality unassessed instead of claiming validation passed.
+- Keep explicitly selected verification and review requirements binding across retries; Ruby verification alone does not require an independent review verdict.
+- Preserve separate explicit publication, proposal holds and all source, artifact and Git delivery controls.
+
 ## [0.1.20] - 2026-12-31
 
 ### Fixed

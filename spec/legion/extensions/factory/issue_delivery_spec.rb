@@ -177,23 +177,17 @@ RSpec.describe 'Factory issue delivery' do
     expect(first[:pull_request]).to eq(second[:pull_request])
     expect(pr_calls.size).to eq(1)
   end
-  it 'obtains the trusted Validator closure for a task-chain invocation' do
+  it 'uses selected native verification without requesting scoring or independent approval' do
     calls = []
-    verification_seen = []
-    suite_data = suite
-    lint_data = lint
+    native_verification = verification
     test_runner = Module.new do
       define_singleton_method(:verify_project) do |worktree_path:, **|
         calls << worktree_path
-        { success: true, rspec: { parsed: suite_data }, rubocop: { parsed: lint_data } }
+        native_verification
       end
     end
-    closure = review
     quality_gate = Module.new do
-      define_singleton_method(:measure) do |verification:, security: nil, **|
-        verification_seen << [verification, security]
-        closure
-      end
+      define_singleton_method(:measure) { |**| raise 'verification does not request scoring or review' }
     end
     stub_const('Legion::Extensions::Validator::Helpers::TestRunner', test_runner)
     stub_const('Legion::Extensions::Validator::Helpers::QualityGate', quality_gate)
@@ -202,9 +196,124 @@ RSpec.describe 'Factory issue delivery' do
       work_item: work_item.merge(config: { validation: { enabled: true } }), publication: publication, task_id: 'task-42', output_dir: tmp_dir
     )
 
-    expect(verification_seen).to eq([[{ success: true, rspec: { parsed: suite_data }, rubocop: { parsed: lint_data } }, nil]])
+    expect(calls).to eq([workspace])
     expect(result[:gate_result][:status]).to eq(:passed)
     expect(result[:pull_request]).to include(number: 7)
+  end
+
+  it 'completes unassessed ordinary artifacts without selecting verification or publication' do
+    test_runner = Module.new
+    test_runner.define_singleton_method(:verify_project) { |**| raise 'unrequested project execution' }
+    stub_const('Legion::Extensions::Validator::Helpers::TestRunner', test_runner)
+    result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(work_item: work_item, task_id: 'ordinary', output_dir: tmp_dir)
+
+    expect(result).to include(success: true, status: :completed, delivery: { status: :not_requested })
+    expect(result[:gate_result]).to include(pass: false, status: :unassessed, aggregate: nil)
+    expect(commands.grep(/\Agit (?:checkout|add|commit|push) /)).to be_empty
+    expect(pr_calls).to be_empty
+    expect(File.read(File.join(workspace, 'lib/timeout.rb'))).to eq("TIMEOUT = 1\n")
+  end
+
+  it 'keeps explicit publication separate from unrequested assessment' do
+    result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(
+      work_item: work_item, publication: publication, output_dir: tmp_dir
+    )
+    expect(result).to include(success: true, status: :completed, delivery: include(status: :created))
+    expect(result[:gate_result]).to include(pass: false, status: :unassessed, aggregate: nil)
+    expect(commands).to include('git push origin factory/issue-42')
+    expect(pr_calls.size).to eq(1)
+  end
+
+  %i[rspec_failed rubocop_failed rspec_missing rubocop_missing unknown].each do |outcome|
+    it "withholds selected #{outcome} verification and retains its requirement on retry" do
+      native_verification = verification
+      case outcome
+      when :rspec_failed
+        native_verification[:success] = false
+        native_verification[:rspec].merge!(success: false, exit_code: 1,
+                                           parsed: suite.merge(failures: 1, passed: false))
+        native_verification.delete(:rubocop)
+      when :rubocop_failed
+        native_verification[:success] = false
+        native_verification[:rubocop].merge!(success: false, exit_code: 1, parsed: lint.merge(offenses: 1, clean: false))
+      when :rspec_missing then native_verification.delete(:rspec)
+      when :rubocop_missing then native_verification.delete(:rubocop)
+      when :unknown then native_verification = { success: false, error: :unavailable }
+      end
+      test_runner = Module.new
+      test_runner.define_singleton_method(:verify_project) { |**| native_verification }
+      stub_const('Legion::Extensions::Validator::Helpers::TestRunner', test_runner)
+      result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(
+        work_item: work_item.merge(config: { validation: { enabled: true } }), publication: publication, output_dir: tmp_dir
+      )
+      expect(result[:success]).to be(false)
+      expect(result[:gate_result][:status]).to eq(outcome.to_s.end_with?('failed') ? :failed : :unassessed)
+      expect(result[:delivery]).to include(status: :blocked)
+      expect(commands.grep(/\Agit (?:add|commit|push) /)).to be_empty
+      expect(pr_calls).to be_empty
+      expect(File.read(File.join(workspace, 'lib/timeout.rb'))).to eq("TIMEOUT = 1\n")
+      retry_result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(output_dir: tmp_dir, spec_path: File.join(tmp_dir, 'spec.md'))
+      expect(retry_result).to include(success: false)
+    end
+  end
+
+  it 'does not omit a selected security scan when its optional public method is unavailable' do
+    test_runner = Module.new
+    test_runner.define_singleton_method(:verify_project) { |**| raise 'all selected methods must be available first' }
+    stub_const('Legion::Extensions::Validator::Helpers::TestRunner', test_runner)
+    result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(
+      work_item: work_item.merge(config: { validation: { enabled: true, security_scan: true } }), publication: publication, output_dir: tmp_dir
+    )
+    expect(result).to include(success: false)
+    expect(result[:gate_result]).to include(status: :unassessed, reason: :missing_checks)
+    expect(commands.grep(/\Agit (?:checkout|add|commit|push) /)).to be_empty
+    expect(pr_calls).to be_empty
+  end
+
+  it 'keeps an invoked but missing selected security result unassessed' do
+    native_verification = verification
+    test_runner = Module.new
+    test_runner.define_singleton_method(:verify_project) { |**| native_verification }
+    test_runner.define_singleton_method(:run_security_scan) { |**| nil }
+    stub_const('Legion::Extensions::Validator::Helpers::TestRunner', test_runner)
+    result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(
+      work_item: work_item.merge(config: { validation: { enabled: true, security_scan: true } }), publication: publication, output_dir: tmp_dir
+    )
+    expect(result).to include(success: false)
+    expect(result[:gate_result]).to include(status: :unassessed, reason: :missing_checks)
+    expect(commands.grep(/\Agit (?:add|commit|push) /)).to be_empty
+    expect(pr_calls).to be_empty
+    expect(File.read(File.join(workspace, 'lib/timeout.rb'))).to eq("TIMEOUT = 1\n")
+  end
+
+  [true, false].each do |clean|
+    it "honors selected native security scan clean=#{clean} without requiring a review" do
+      native_verification = verification
+      scan = { success: clean, status: clean ? :passed : :failed, clean: clean, files_scanned: 1,
+               findings: clean ? [] : [{ path: 'lib/timeout.rb', line: 1, pattern: 'controlled' }] }
+      test_runner = Module.new
+      test_runner.define_singleton_method(:verify_project) { |**| native_verification }
+      test_runner.define_singleton_method(:run_security_scan) { |**| scan }
+      stub_const('Legion::Extensions::Validator::Helpers::TestRunner', test_runner)
+      result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(
+        work_item: work_item.merge(config: { validation: { enabled: true, security_scan: true } }), output_dir: tmp_dir
+      )
+      expect(result[:success]).to be(clean)
+      expect(result[:gate_result]).to include(pass: clean, status: clean ? :passed : :failed)
+      expect(result[:gate_result][:scores][:security]).to eq(clean ? 1.0 : 0.0)
+      expect(commands.grep(/\Agit (?:add|commit|push) /)).to be_empty
+      expect(pr_calls).to be_empty
+      expect(File.read(File.join(workspace, 'lib/timeout.rb'))).to eq("TIMEOUT = 1\n")
+    end
+  end
+
+  it 'retains a proposal-only publication hold without inventing a selected quality check' do
+    result = Legion::Settings.with_overlay(extensions: { factory: { proposal_only: true } }) do
+      Legion::Extensions::Factory::Runners::Factory.run_pipeline(work_item: work_item, publication: publication, output_dir: tmp_dir)
+    end
+    expect(result).to include(success: false, status: :unassessed, delivery: include(status: :blocked))
+    expect(commands.grep(/\Agit (?:checkout|add|commit|push) /)).to be_empty
+    expect(pr_calls).to be_empty
   end
 
   it 'keeps the supplied API review closure and does not invoke Validator again' do
@@ -368,10 +477,11 @@ RSpec.describe 'Factory issue delivery' do
   end
 
   it 'holds a prepared checkout changed by review before staging and preserves the conflicting bytes' do
+    native_verification = verification
     test_runner = Module.new
     test_runner.define_singleton_method(:verify_project) do |worktree_path:, **|
       File.write(File.join(worktree_path, 'lib/timeout.rb'), "USER_EDIT = true\n")
-      {}
+      native_verification
     end
     closure = review
     quality_gate = Module.new

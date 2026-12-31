@@ -14,6 +14,28 @@ RSpec.describe Legion::Extensions::Factory::Helpers::QualityGate do
       expect(gate[:measured_dimensions]).to eq(%i[completeness correctness quality])
     end
 
+    it 'measures selected native verification without inventing an approval or reviewers' do
+      result = described_class.measure(tasks_completed: 2, tasks_total: 2, review_result: verification, required_checks: %i[rspec rubocop])
+      expect(result).to include(pass: true, status: :passed, aggregate: 0.9028)
+      expect(verification).not_to have_key(:verdict)
+      expect(verification).not_to have_key(:status)
+      expect(verification[:rspec]).not_to have_key(:status)
+    end
+
+    it 'requires every explicitly selected check and withholds interrupted raw verification' do
+      [{ required_checks: %i[rspec rubocop security] }, { review_result: verification.merge(timeout: true) },
+       { review_result: verification.merge(success: false) }].each do |options|
+        result = described_class.measure(tasks_completed: 2, tasks_total: 2, review_result: verification,
+                                         required_checks: %i[rspec rubocop], **options)
+        expect(result).to include(pass: false, status: :unassessed, aggregate: nil)
+      end
+    end
+
+    it 'retains the explicit review approval requirement separately from verification' do
+      review.delete(:verdict)
+      expect(gate).to include(pass: false, status: :failed, reason: :validation_failed)
+    end
+
     it 'passes exact weighted ties without rounding a near miss into a displayed approval' do
       weights = { completeness: 0.05, correctness: 0.85, quality: 0.10, security: 0.0 }
       Legion::Settings.with_overlay(extensions: { factory: { score_weights: weights } }) do

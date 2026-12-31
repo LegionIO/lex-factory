@@ -28,10 +28,15 @@ module Legion
           # Accept the trusted local Validator result, never model text or runner kwargs.
           # Unobserved dimensions stay nil and carry no weight.
           def measure(tasks_completed:, tasks_total:, review_result: nil, tasks_failed: 0,
-                      threshold: settings[:satisfaction_threshold], **)
+                      threshold: settings[:satisfaction_threshold], required_checks: nil, **)
             review = review_result.is_a?(Hash) ? review_result : {}
-            observed = review[:checks].is_a?(Hash) ? review[:checks] : {}
-            checks = eligible_checks(review: review, checks: observed)
+            observed = if review[:checks].is_a?(Hash)
+                         review[:checks]
+                       else
+                         (required_checks ? review.slice(*required_checks) : {})
+                       end
+            selected = required_checks ? observed.slice(*required_checks) : observed
+            checks = eligible_checks(review: review, checks: selected)
             scores = {
               completeness: completion_ratio(tasks_completed, tasks_total, tasks_failed),
               correctness:  pass_rate(checks[:rspec]),
@@ -40,7 +45,8 @@ module Legion
             }
 
             result = weighted_score(scores: scores, threshold: threshold)
-            status, reason = assessment(result: result, checks: checks, review: review, tasks_failed: tasks_failed, complete: tasks_completed == tasks_total)
+            status, reason = assessment(result: result, checks: checks, review: review, tasks_failed: tasks_failed,
+                                        complete: tasks_completed == tasks_total, required_checks: required_checks)
             result[:aggregate] = nil if status == :unassessed
             log.debug { "operation=factory_measure status=#{status} reason=#{reason} tasks_completed=#{tasks_completed} tasks_total=#{tasks_total}" }
             counts = { tasks_completed: tasks_completed, tasks_failed: tasks_failed, tasks_total: tasks_total }
@@ -49,7 +55,7 @@ module Legion
           end
 
           def eligible_checks(review:, checks:, **)
-            return checks unless review[:status] == :passed
+            return checks unless review[:status] == :passed || (!review.key?(:status) && review[:success] == true)
 
             records = [review, *checks.values]
             return {} unless records.all? { |entry| entry.is_a?(Hash) && entry.values_at(:error, :timeout, :truncated, :skipped, :skip_reason).none? }
@@ -94,37 +100,50 @@ module Legion
             }
           end
 
-          def assessment(result:, checks:, review:, tasks_failed:, complete:, **)
+          def assessment(result:, checks:, review:, tasks_failed:, complete:, required_checks: nil, **)
             scores = result[:scores]
+            status = review[:status]
+            status ||= :passed if required_checks && review[:success] == true
             return %i[unassessed no_tasks] if scores[:completeness].nil?
             return %i[failed generation_failed] if tasks_failed.positive?
-            return %i[failed validation_failed] if review[:status] == :failed && failed_check?(checks) && scores.except(:completeness).compact.any?
-            return %i[unassessed missing_checks] unless checks_measured?(checks: checks, scores: scores)
-            return %i[failed validation_failed] if review[:status] == :failed
-            return %i[unassessed validation_unassessed] unless review[:status] == :passed
+            return %i[failed validation_failed] if failed_check?(checks) && scores.except(:completeness).compact.any?
+            return %i[unassessed missing_checks] unless checks_measured?(checks: checks, scores: scores, required_checks: required_checks)
+            return %i[failed validation_failed] if status == :failed
+            return %i[unassessed validation_unassessed] unless status == :passed
             return %i[failed incomplete_tasks] unless complete
-            return %i[failed validation_failed] unless review[:success] == true && review[:verdict] == 'approved'
-            return %i[failed validation_failed] unless checks_passed?(checks)
+
+            scored_assessment(result: result, checks: checks, review: review, required_checks: required_checks)
+          end
+
+          def scored_assessment(result:, checks:, review:, required_checks: nil, **)
+            return %i[failed validation_failed] unless review[:success] == true
+            return %i[failed validation_failed] if required_checks.nil? && review[:verdict] != 'approved'
+            return %i[failed validation_failed] unless checks_passed?(checks, required_checks: required_checks)
             return %i[unassessed no_weighted_checks] if result[:aggregate].nil?
             return %i[failed below_threshold] unless result[:pass]
 
             [:passed, nil]
           end
 
-          def checks_measured?(checks:, scores:, **)
+          def checks_measured?(checks:, scores:, required_checks: nil, **)
             return false if scores[:correctness].nil? || scores[:quality].nil?
+            return false if required_checks && (required_checks - checks.keys).any?
 
             !checks.key?(:security) || !scores[:security].nil?
           end
 
           def failed_check?(checks)
-            checks.values.any? { |check| check in { status: :failed, success: false } }
+            checks.values.any? do |check|
+              check in { status: :failed, success: false } or check in { success: false, exit_code: Integer }
+            end
           end
 
-          def checks_passed?(checks)
+          def checks_passed?(checks, required_checks: nil, **)
             return false unless checks[:rspec][:parsed] in { failures: 0, errors_outside_of_examples: 0, passed: true }
             return false unless checks[:rubocop][:parsed] in { offenses: 0, clean: true }
-            return false unless checks.values.all? { |check| check.is_a?(Hash) && check[:status] == :passed && check[:success] == true }
+            return false unless checks.values.all? do |check|
+              check.is_a?(Hash) && check[:success] == true && (check[:status] == :passed || (required_checks && !check.key?(:status)))
+            end
 
             checks.values_at(:rspec, :rubocop).all? do |check|
               check[:exit_code].is_a?(Integer) && check[:exit_code].zero? && !check[:error] && !check[:timeout] && !check[:truncated]
@@ -140,8 +159,9 @@ module Legion
 
           def pass_rate(check)
             case check
-            in { status: :passed | :failed, parsed: { examples: Integer => total, failures: Integer => failures,
-                                                     pending: Integer => pending, errors_outside_of_examples: Integer => errors } }
+            in { parsed: { examples: Integer => total, failures: Integer => failures,
+                           pending: Integer => pending, errors_outside_of_examples: Integer => errors } }
+              return unless %i[passed failed].include?(check[:status]) || (!check.key?(:status) && [true, false].include?(check[:success]))
               return if [total, failures, pending, errors].any?(&:negative?) || failures + pending > total
               return 0.0 if errors.positive?
               return if pending == total
@@ -154,10 +174,11 @@ module Legion
 
           def lint_quality(check)
             case check
-            in { status: :passed | :failed, parsed: { files: Integer => files, offenses: Integer => offenses, clean: clean } }
+            in { parsed: { files: Integer => files, offenses: Integer => offenses, clean: clean } }
               return unless files.positive? && !offenses.negative?
+              return unless %i[passed failed].include?(check[:status]) || (!check.key?(:status) && [true, false].include?(check[:success]))
 
-              check[:status] == :passed && clean == true && offenses.zero? ? 1.0 : 0.0
+              (check[:status] == :passed || check[:success] == true) && clean == true && offenses.zero? ? 1.0 : 0.0
             else
               nil
             end

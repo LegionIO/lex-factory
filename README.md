@@ -1,17 +1,17 @@
 # lex-factory
 
-Factory turns Markdown requirements into generation tasks and reports whether the resulting artifacts passed review. Generated artifacts remain inert unless the work item explicitly enables host project validation; selected project checks execute through Validator and Exec.
+Factory turns Markdown requirements into generation tasks and reports artifact completion separately from selected verification or review. Generated artifacts remain inert unless the work item explicitly enables host project validation; selected project checks execute through Validator and Exec.
 
 ## Setup
 
-Use Ruby 3.4 or later. Add `gem 'lex-factory'` to the host's Gemfile and run `bundle install`. Load `lex-codegen` in the host for generation. For measured review, use a `lex-validator` version that provides `Helpers::QualityGate.measure` and local `Helpers::TestRunner.verify_project`. Published legacy 0.1.0 lacks those methods and stays unassessed; an available method's runtime exception remains visible.
+Use Ruby 3.4 or later. Add `gem 'lex-factory'` to the host's Gemfile and run `bundle install`. Load `lex-codegen` in the host for generation. Selected host verification needs Validator's local `Helpers::TestRunner.verify_project`; an explicitly selected security scan also needs `run_security_scan`. Published legacy 0.1.0 lacks `verify_project` and selected verification stays unassessed; an available method's runtime exception remains visible. A review block can separately supply an existing measured Validator review.
 
 ## Pipeline
 
 1. **Discover** parses the specification, including sections and code blocks.
 2. **Define** turns bullet items under second-level headings into tasks.
 3. **Develop** asks the optional `lex-codegen` extension to generate an artifact for each task. Missing Codegen leaves the tasks pending.
-4. **Deliver** checks the artifacts and measures the results of a trusted local review.
+4. **Deliver** checks artifact completion and enforces verification or review when requested.
 
 ```ruby
 require 'legion/extensions/factory'
@@ -21,9 +21,9 @@ result = factory.run_pipeline(spec_path: 'feature.md', output_dir: 'tmp/factory'
 status = factory.pipeline_status(output_dir: 'tmp/factory')
 ```
 
-`result[:success]` requires a passing gate and, when publication was requested, confirmed delivery. `:gate_result` and `:delivery` report those outcomes separately. Finishing all four stages can still yield `:failed` or `:unassessed`. Without a review, generated files are available for inspection and the gate remains unassessed. The status call reports whether reading the saved state succeeded. Its `:gate_result` describes the last delivery.
+An ordinary request succeeds with `status: :completed` when every task produced its current, nonempty artifact. It runs no unrequested checks: `:gate_result` remains unassessed, with `pass: false` and no aggregate. An explicit review block or work-item `config.validation.enabled: true` selects assessment; missing or failed selected results block success and publication. Requested publication also requires confirmed delivery. `:gate_result` and `:delivery` report those outcomes separately. The status call reports whether reading saved state succeeded.
 
-When the job engine supplies a `task_id`, an unassessed delivery returns `status: 'task.skipped'` so missing evidence earns no credit or penalty. The standalone call keeps `status: :unassessed`. In both cases `result[:gate_result][:status]` stays `:unassessed`, with the reason preserved. Measured failures remain failures.
+When the job engine supplies a `task_id`, an incomplete or selected-but-unassessed delivery returns `status: 'task.skipped'` so missing evidence earns no credit or penalty. The standalone call keeps `status: :unassessed`. Completed ordinary artifact work stays completed without claiming validation. Measured failures remain failures.
 
 With Core 1.9.82, the function definition opts into `generation_failed`,
 `validation_failed`, `incomplete_tasks` and `below_threshold` outcome codes.
@@ -53,7 +53,7 @@ To assess a separate project with an existing trusted Validator result, call `Le
 | Quality | Successful RuboCop run inspecting at least one file with zero offenses | 0.20 |
 | Security | Result of a requested scan over at least one file | 0.10 |
 
-The gate requires a nonempty, complete task set, approved validation, executed examples and clean lint. It honors any additional checks Validator requested. An omitted scan has a `nil` score and contributes no weight. The gate normalizes the weights of measured dimensions. Inspect `:status`, `:pass`, `:reason`, `:scores`, `:measured_dimensions` and `:evidence`. An unassessed gate has a `nil` aggregate.
+The explicitly supplied review contract requires a nonempty, complete task set, approved validation, executed examples and clean lint. It honors additional checks in that review, including an actual reviewer requirement when present. Host verification selected by `validation.enabled` requires RSpec and RuboCop, plus security only when `security_scan: true`; it consumes the native verification result without invoking a separate Validator scoring or review operation. Selecting verification does not select independent approval or reviewers. An omitted scan has a `nil` score and contributes no weight. The gate normalizes measured dimensions. Inspect `:status`, `:pass`, `:reason`, `:scores`, `:measured_dimensions` and `:evidence`.
 
 Install Factory 0.1.9 or later before deploying Eval 0.3.27 with a required
 quality gate. For preflight reviews, `QualityGate.score` accepts `nil` for
@@ -65,7 +65,7 @@ An exact tie meets the threshold. The aggregate normally uses four decimal place
 
 An approval with missing reviewers, outstanding issues or interrupted checks cannot authorize delivery. Confirmed check failures still count when another check did not run. For example, an RSpec error before the first example is a failure even when lint never started.
 
-Use a separate output directory per specification. Factory saves progress in `pipeline_state.json`. New runs can reuse generated artifacts for an unchanged specification. Each delivery needs a fresh review. Older state from releases with simulated completion is ignored.
+Use a separate output directory per specification. Factory saves progress in `pipeline_state.json`. New runs can reuse generated artifacts for an unchanged specification. Selected checks need fresh results; a previously supplied review remains required if a retry omits its block. Older unshipped checkpoints without selection metadata retain their existing assessment requirement. State from releases with simulated completion is ignored.
 
 ## Explicit publication and cleanup
 
@@ -84,7 +84,7 @@ Before publication review or checkout, every target must differ from its frozen 
 
 Requested publication failures return `success: false, status: :delivery_failed`; an uncertain commit, push or PR response returns `:delivery_unknown`. The passing gate remains available. Saved uncertain effects stay held across restart instead of repeating publication; reconcile the actual effect before resubmitting. A confirmed PR reference is retained on replay. `pipeline_status` exposes delivery and cleanup alongside the last gate.
 
-Automatic local host verification requires the existing work-item `config.validation.enabled: true`; loading Validator alone does not run suites. An explicit review block retains its existing behavior. The current measured review adapter remains the documented Ruby/Validator contract.
+Automatic local host verification requires the existing work-item `config.validation.enabled: true`; loading Validator, choosing Factory or requesting publication does not select suites or reviewers. An explicit review block retains its existing approval requirements and takes precedence over automatic verification. Publication never implies a passing quality assessment. The current selected verification adapter remains the documented Ruby/Validator contract.
 
 Factory records each copied path's prior bytes, mode and digest and its exact write in pipeline state before copying. Rejected or interrupted review restores only unchanged owned writes. A later edit or branch change stays intact and yields `cleanup_conflict` beside the original failure. Old filename-only state cannot authorize cleanup. No file checkout or directory-wide deletion is used for restoration.
 
@@ -104,7 +104,7 @@ Run the same specification again with the same output directory. Each invocation
 
 - A fresh run can retry `llm_unavailable`, `llm_empty_response`, `generation_failed` or `generation_error`. Malformed responses, mismatched tasks and invalid artifacts stay failed. Pending requirements wait for Codegen without spending attempts.
 - Factory saves each attempt in `pipeline_state.json` under `define.tasks[].attempts`. A call interrupted before its result was saved spends an attempt and remains unassessed. A fresh job can retry it within the same limit. A saved failure from an older release counts as the initial attempt.
-- Successful artifacts stay in task order. A change to the file or its companion spec blocks further generation and delivery. A full set of current files still requires a fresh review.
+- Successful artifacts stay in task order. A change to the file or its companion spec blocks further generation and delivery. Previously selected verification or review still requires fresh results for the current files.
 
 For tracked work, use a fresh task ID for a new attempt. Replaying an earlier ID cannot spend another generation attempt on that requirement. The nested gate retains the historical decision. When no new generation failed, a retained failure returns `task.skipped` to the engine. The gate’s `:evidence` reports `:generation_attempts` and `:generation_failures` from the current invocation alongside the overall task counts.
 

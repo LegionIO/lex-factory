@@ -226,10 +226,11 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
     it 'calls FromGap for every requirement and keeps generated files separate from verification' do
       File.write(spec_path, "# Test\n\n## Requirements\n\n- Build widget\n- Add tests\n")
       expect(codegen).to receive(:generate).twice.and_call_original
-      expect(runner.run).to include(success: false, status: :unassessed, stages_completed: 4)
+      expect(runner.run).to include(success: true, status: :completed, stages_completed: 4)
       expect(state[:develop]).to include(strategy: 'codegen', tasks_completed: 2, tasks_failed: 0)
       expect(state.dig(:develop, :artifacts).map { |artifact| artifact[:generation_id] }).to eq(%w[gen_1 gen_2])
       expect(state.dig(:deliver, :gate_result, :scores, :correctness)).to be_nil
+      expect(state.dig(:deliver, :gate_result)).to include(pass: false, status: 'unassessed', aggregate: nil)
     end
 
     it 'retries only a transient failure on the next run and preserves successful output in task order' do
@@ -449,8 +450,35 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
       expect(runner.run { review }[:success]).to be true
       File.write(spec_path, "# Test\n## Requirements\n- New task\n- Next task\n")
       result = described_class.new(spec_path: spec_path, output_dir: tmp_dir).run
-      expect(result[:success]).to be false
+      expect(result).to include(success: true, status: :completed)
       expect(state.dig(:define, :task_count)).to eq(2)
+    end
+
+    it 'retains a selected missing review across interruption and omission on retry' do
+      expect { runner.run { raise NoMethodError, 'review unavailable' } }.to raise_error(NoMethodError)
+      result = described_class.new(spec_path: spec_path, output_dir: tmp_dir).run
+      expect(result).to include(success: false, status: :unassessed)
+      expect(result[:gate_result]).to include(pass: false, reason: :missing_checks)
+    end
+
+    it 'retains requested review when generation fails before the review stage' do
+      allow(codegen).to receive(:generate).and_raise(IOError, 'generation interrupted')
+      expect(runner.run { review }).to include(success: false)
+      allow(codegen).to receive(:generate).and_call_original
+      result = described_class.new(spec_path: spec_path, output_dir: tmp_dir).run
+      expect(state[:develop]).to include(tasks_completed: 1, tasks_failed: 0)
+      expect(result).to include(success: false, status: :unassessed)
+      expect(result[:gate_result]).to include(pass: false, reason: :missing_checks)
+    end
+
+    it 'does not infer an opt-out for an older unshipped assessed checkpoint' do
+      runner.run { review }
+      previous = Legion::JSON.load(File.read(state_path))
+      previous.delete(:review_required)
+      previous[:deliver].delete(:success)
+      previous[:deliver].delete(:status)
+      File.write(state_path, Legion::JSON.dump(previous))
+      expect(described_class.new(spec_path: spec_path, output_dir: tmp_dir).run).to include(success: false, status: :unassessed)
     end
   end
 

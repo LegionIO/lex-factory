@@ -59,6 +59,7 @@ module Legion
           @generation_attempts = 0
           @generation_failures = 0
           prepare_run
+          @context[:review_required] = @context[:review_required] == true || block_given?
           Legion::Extensions::Factory::Helpers::Constants::STAGES.each do |stage|
             next if @context[:completed_stages].include?(stage)
 
@@ -114,15 +115,18 @@ module Legion
         end
 
         def run_result
+          completed = @context.dig(:deliver, :success) == true
           gate = @context.dig(:deliver, :gate_result)
           delivery = @context.dig(:deliver, :delivery)
           delivery_failed = %w[failed unknown].include?(delivery[:status].to_s)
           result = {
-            success:          gate[:pass] && !delivery_failed && @cleanup&.dig(:success) != false,
+            success:          completed && %w[created not_requested].include?(delivery[:status].to_s) && @cleanup&.dig(:success) != false,
             status:           if @cleanup&.dig(:success) == false
                                 :cleanup_conflict
+                              elsif delivery_failed
+                                :"delivery_#{delivery[:status]}"
                               else
-                                (delivery_failed ? :"delivery_#{delivery[:status]}" : gate[:status])
+                                delivery[:status].to_s == 'blocked' ? gate[:status] : @context[:deliver][:status]
                               end,
             delivery:         delivery,
             cleanup:          @cleanup,
@@ -151,6 +155,9 @@ module Legion
         def prepare_run
           @context = default_context if @context[:spec] && (@context.dig(:spec, :file_path) != @spec_path || @context[:raw_spec] != ::File.read(@spec_path))
           @context[:work_item] = json_load(json_dump(@work_item)) if @work_item.is_a?(Hash) && !@context[:work_item]
+          prior_delivery = @context[:deliver]
+          @context[:review_required] = true if prior_delivery.is_a?(Hash) && !prior_delivery.key?(:success)
+          @context[:review_required] = true if @context[:current_stage] == :deliver && !@context.key?(:review_required)
           # A saved score is historical, never proof for the next delivery.
           @context[:completed_stages].delete(:deliver)
           @context.delete(:deliver)
@@ -272,27 +279,52 @@ module Legion
           total = ctx[:define][:tasks].size
           current = artifacts.select { |artifact| current_artifact?(artifact) }
           preflight = publication_preflight(artifacts: current)
+          # The request's review requirement survives a later invocation without its block.
+          required_checks = required_verification_checks(ctx: ctx)
+          assessment_required = ctx[:review_required] == true || !required_checks.nil?
           # A host requiring an issue-specific probe must inspect proposals before any checkout or PR.
-          review_proc = review_block || (host_review_proc if @work_item&.dig(:config, :validation, :enabled) == true) unless
+          review_proc = review_block || (host_review_proc if required_checks) unless
             preflight || settings[:proposal_only] == true
           review, current = review_artifacts(current: current, total: total, review: review_proc)
           changed = artifacts.size - current.size
-          gate = delivery_gate(development: development, current: current, total: total, changed: changed, review: review)
-          ctx[:deliver] = { gate_result: gate }
+          gate = delivery_gate(development: development, current: current, total: total, changed: changed, review: review,
+                               required_checks: required_checks)
+          complete = total.positive? && current.size == total && gate.dig(:evidence, :tasks_failed).zero?
+          success = complete && (!assessment_required || gate[:pass])
+          status = success && !assessment_required ? :completed : gate[:status]
+          ctx[:deliver] = { gate_result: gate, success: success, status: status }
           save_state
+          delivery = deliver_artifacts(ctx: ctx, gate: gate, artifacts: current, success: success, preflight: preflight)
+          ctx[:deliver] = {
+            gate_result: gate,
+            success:     success,
+            status:      status,
+            delivery:    delivery,
+            summary:     "#{current.size}/#{total} generated tasks, validation #{gate[:status]}"
+          }
+        end
+
+        def required_verification_checks(ctx:, **)
+          return if ctx[:review_required] == true
+
+          validation = ctx.dig(:work_item, :config, :validation) || @work_item&.dig(:config, :validation)
+          return unless validation&.dig(:enabled) == true
+
+          checks = %i[rspec rubocop]
+          checks << :security if validation[:security_scan] == true
+          checks
+        end
+
+        def deliver_artifacts(ctx:, gate:, artifacts:, success:, preflight:, **)
           delivery = preflight || publication_request
-          if gate[:status] == :passed && delivery[:status] == :requested
-            delivery = create_pull_request(ctx: ctx, gate: gate, artifacts: current)
+          if success && settings[:proposal_only] != true && delivery[:status] == :requested
+            delivery = create_pull_request(ctx: ctx, gate: gate, artifacts: artifacts)
           elsif delivery[:status] == :requested
             delivery = { status: :blocked, reason: :gate_not_passed }
           end
           cleanup_prepared_workspace if @prepared_workspace && ctx.dig(:publication_result, :status).to_s != 'unknown'
           ctx[:pull_request] = delivery if delivery&.dig(:number)
-          ctx[:deliver] = {
-            gate_result: gate,
-            delivery:    delivery,
-            summary:     "#{current.size}/#{total} generated tasks, validation #{gate[:status]}"
-          }
+          delivery
         end
 
         def publication_preflight(artifacts:, **)
@@ -317,12 +349,13 @@ module Legion
           [result, current.select { |artifact| current_artifact?(artifact) }]
         end
 
-        def delivery_gate(development:, current:, total:, changed:, review:, **)
+        def delivery_gate(development:, current:, total:, changed:, review:, required_checks: nil, **)
           gate = Legion::Extensions::Factory::Helpers::QualityGate.measure(
             tasks_completed: current.size,
             tasks_total:     total,
             tasks_failed:    development[:tasks_failed] + changed,
             review_result:   changed.zero? ? review : nil,
+            required_checks: required_checks,
             threshold:       @threshold
           )
           gate[:reason] = @context[:define][:reason] if @context[:define][:reason]
@@ -546,11 +579,11 @@ module Legion
         end
 
         def trusted_validator_available?
-          # Optional measured APIs are absent from the published legacy 0.1.0 SDK.
+          # Optional verification APIs are absent from the published legacy 0.1.0 SDK.
           defined?(Legion::Extensions::Validator::Helpers::TestRunner) &&
-            defined?(Legion::Extensions::Validator::Helpers::QualityGate) &&
             Legion::Extensions::Validator::Helpers::TestRunner.respond_to?(:verify_project) &&
-            Legion::Extensions::Validator::Helpers::QualityGate.respond_to?(:measure)
+            (@work_item&.dig(:config, :validation, :security_scan) != true ||
+              Legion::Extensions::Validator::Helpers::TestRunner.respond_to?(:run_security_scan))
         end
 
         def host_review(artifacts:, **)
@@ -577,7 +610,7 @@ module Legion
 
           verification = Legion::Extensions::Validator::Helpers::TestRunner.verify_project(worktree_path: workspace)
           security = host_security_scan(work_item: work_item, workspace: workspace, files: files)
-          Legion::Extensions::Validator::Helpers::QualityGate.measure(verification: verification, security: security)
+          security ? verification.merge(security: security) : verification
         end
 
         def host_security_scan(work_item:, workspace:, files:, **)

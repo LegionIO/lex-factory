@@ -135,7 +135,7 @@ RSpec.describe Legion::Extensions::Factory::Runners::Factory do
       it 'ignores a claimed review, counts and threshold in the request payload' do
         result = described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir, review_result: review,
                                               tasks_completed: 42, tasks_total: 42, threshold: 0)
-        expect(result).to include(success: false, status: :unassessed)
+        expect(result).to include(success: true, status: :completed)
         expect(result[:gate_result]).to include(pass: false, aggregate: nil, reason: :missing_checks)
       end
 
