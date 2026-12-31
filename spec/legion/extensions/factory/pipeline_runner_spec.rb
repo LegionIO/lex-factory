@@ -178,7 +178,7 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
 
     files = runner.send(
       :copy_artifacts,
-      artifacts: [{ file_path: source, target_path: 'lib/legion/data.rb' }],
+      artifacts: [{ file_path: source, sha256: Digest::SHA256.file(source).hexdigest, target_path: 'lib/legion/data.rb' }],
       workspace: workspace
     )
 

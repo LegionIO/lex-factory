@@ -254,15 +254,16 @@ module Legion
           artifacts = development[:artifacts]
           total = ctx[:define][:tasks].size
           current = artifacts.select { |artifact| current_artifact?(artifact) }
+          preflight = publication_preflight(artifacts: current)
           # A host requiring an issue-specific probe must inspect proposals before any checkout or PR.
           review_proc = review_block || (host_review_proc if @work_item&.dig(:config, :validation, :enabled) == true) unless
-            Legion::Extensions::Factory.settings[:proposal_only] == true
+            preflight || Legion::Extensions::Factory.settings[:proposal_only] == true
           review, current = review_artifacts(current: current, total: total, review: review_proc)
           changed = artifacts.size - current.size
           gate = delivery_gate(development: development, current: current, total: total, changed: changed, review: review)
           ctx[:deliver] = { gate_result: gate }
           save_state
-          delivery = publication_request
+          delivery = preflight || publication_request
           if gate[:status] == :passed && delivery[:status] == :requested
             delivery = create_pull_request(ctx: ctx, gate: gate, artifacts: current)
           elsif delivery[:status] == :requested
@@ -275,6 +276,21 @@ module Legion
             delivery:    delivery,
             summary:     "#{current.size}/#{total} generated tasks, validation #{gate[:status]}"
           }
+        end
+
+        def publication_preflight(artifacts:)
+          return unless artifacts.size == @context[:define][:tasks].size
+          return unless publication_request[:status] == :requested
+
+          source = @context[:source_identity]
+          return unless source.is_a?(Hash) && source[:success] == true && source[:files].is_a?(Hash)
+
+          originals = source[:files].transform_keys(&:to_s)
+          unchanged = artifacts.any? do |artifact|
+            original = originals[artifact[:target_path]]
+            original.is_a?(String) && original == artifact[:sha256]
+          end
+          { status: :failed, reason: :target_not_changed } if unchanged
         end
 
         def review_artifacts(current:, total:, review:)
@@ -605,36 +621,35 @@ module Legion
             next unless artifact_file?(path) && relative.is_a?(String) &&
                         relative.match?(%r{\A(?:[\w.-]+/)*[\w.-]+\.rb\z}) && !relative.split('/').intersect?(%w[. ..])
 
+            raise IOError, 'artifact_changed' unless current_artifact?(artifact)
+
             target = ::File.join(workspace, relative)
             ::FileUtils.mkdir_p(::File.dirname(target))
             parent = ::File.realpath(::File.dirname(target))
             root = ::File.realpath(workspace)
             raise IOError, 'target leaves workspace' unless parent == root || parent.start_with?("#{root}/")
 
-            copy_artifact(source: path, target: target, relative: relative)
+            copy_artifact(source: path, target: target, relative: relative, expected_sha256: artifact[:sha256])
+            raise IOError, 'artifact_changed' unless current_artifact?(artifact)
+
             relative
           end.uniq
         end
 
-        def copy_artifact(source:, target:, relative:)
+        def copy_artifact(source:, target:, relative:, expected_sha256:)
+          raise IOError, 'artifact_changed' unless current_artifact?({ file_path: source, sha256: expected_sha256 })
           raise IOError, 'target is a symlink' if ::File.symlink?(target)
 
           writes = @prepared_workspace && @prepared_workspace[:writes]
           existing = writes&.find { |write| write[:path] == relative }
           if existing
-            raise IOError, 'copied target changed' unless ::File.file?(target) &&
-                                                          ::Digest::SHA256.file(target).hexdigest == existing[:written_sha256] &&
+            raise IOError, 'copied target changed' unless existing[:written_sha256] == expected_sha256 &&
+                                                          current_artifact?({ file_path: target, sha256: expected_sha256 }) &&
                                                           (::File.stat(target).mode & 0o7777) == existing[:written_mode]
 
             return
           end
-          before = ::File.binread(target) if ::File.file?(target)
-          write = {
-            path: relative, existed: !before.nil?, before: before && [before].pack('m0'),
-            before_sha256: before && ::Digest::SHA256.hexdigest(before),
-            before_mode: before && (::File.stat(target).mode & 0o7777),
-            written_sha256: ::Digest::SHA256.file(source).hexdigest
-          }
+          write = artifact_write(target: target, relative: relative, expected_sha256: expected_sha256)
           if writes
             writes << write
             @prepared_workspace[:files] << relative
@@ -643,6 +658,22 @@ module Legion
           ::FileUtils.cp(source, target)
           write[:written_mode] = ::File.stat(target).mode & 0o7777
           save_state if writes
+          return if current_artifact?({ file_path: source, sha256: expected_sha256 }) && current_artifact?({ file_path: target, sha256: expected_sha256 })
+
+          raise IOError, 'artifact_changed'
+        end
+
+        def artifact_write(target:, relative:, expected_sha256:)
+          before = ::File.binread(target) if ::File.file?(target)
+          original = @context.dig(:source_identity, :files)&.transform_keys(&:to_s)&.[](relative)
+          raise IOError, 'copied target changed' if original && (before.nil? || ::Digest::SHA256.hexdigest(before) != original)
+
+          {
+            path: relative, existed: !before.nil?, before: before && [before].pack('m0'),
+            before_sha256: before && ::Digest::SHA256.hexdigest(before),
+            before_mode: before && (::File.stat(target).mode & 0o7777),
+            written_sha256: expected_sha256
+          }
         end
 
         def verify_target_artifacts(artifacts:, files:, workspace:, git:)
@@ -650,8 +681,11 @@ module Legion
           return if targets.empty?
           return :target_not_copied unless (targets - files).empty?
 
-          diff = git.diff(path: workspace, files: targets)
-          :target_not_changed unless diff[:success] && !diff[:stdout].to_s.strip.empty?
+          changed = targets.all? do |target|
+            diff = git.diff(path: workspace, files: [target])
+            diff[:success] && !diff[:stdout].to_s.strip.empty?
+          end
+          :target_not_changed unless changed
         end
 
         def issue_target_paths

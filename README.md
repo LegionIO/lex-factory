@@ -80,6 +80,8 @@ end
 
 The remote must be a named, already configured Git remote for the work item's owner/repository. URLs and filesystem destinations are not remote names. Unsupported providers and unavailable/mismatched remotes return a failed delivery without push or PR creation. There is no inferred remote or alternate publication implementation.
 
+Before publication review or checkout, every target must differ from its frozen source. A mixed batch with any unchanged target is rejected without creating a commit. Copy checks and staged receipts retain the original reviewed artifact digest; changing bytes cannot establish a new baseline. Conflicting destination edits remain intact on refusal.
+
 Requested publication failures return `success: false, status: :delivery_failed`; an uncertain commit, push or PR response returns `:delivery_unknown`. The passing gate remains available. Saved uncertain effects stay held across restart instead of repeating publication; reconcile the actual effect before resubmitting. A confirmed PR reference is retained on replay. `pipeline_status` exposes delivery and cleanup alongside the last gate.
 
 Automatic local host verification requires the existing work-item `config.validation.enabled: true`; loading Validator alone does not run suites. An explicit review block retains its existing behavior. The current measured review adapter remains the documented Ruby/Validator contract.

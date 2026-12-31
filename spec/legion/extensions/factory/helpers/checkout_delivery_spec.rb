@@ -148,7 +148,7 @@ RSpec.describe Legion::Extensions::Factory::Helpers::CheckoutDelivery do
     runner = Legion::Extensions::Factory::PipelineRunner.new(spec_path: '', output_dir: root)
     runner.send(:remember_workspace, prepared: prepared)
     runner.send(:copy_artifacts, workspace: workspace, artifacts: [
-                  { file_path: candidate, target_path: 'lib/original.rb' }, { file_path: candidate, target_path: 'lib/new.rb' }
+                  { file_path: candidate, sha256: Digest::SHA256.file(candidate).hexdigest, target_path: 'lib/original.rb' }, { file_path: candidate, sha256: Digest::SHA256.file(candidate).hexdigest, target_path: 'lib/new.rb' }
                 ])
 
     expect(runner.send(:cleanup_prepared_workspace)).to include(success: true, status: :restored)

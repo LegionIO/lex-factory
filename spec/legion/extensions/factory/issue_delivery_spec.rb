@@ -21,6 +21,7 @@ RSpec.describe 'Factory issue delivery' do
   let(:pr_calls) { [] }
   let(:commands) { [] }
   let(:publication) { { provider: :github, remote: 'origin' } }
+  let(:project_sources) { { 'lib/timeout.rb' => "TIMEOUT = 1\n" } }
   let(:codegen) do
     directory = tmp_dir
     Module.new do
@@ -51,7 +52,7 @@ RSpec.describe 'Factory issue delivery' do
     head = 'a' * 40
     command_log = commands
     observation = method(:checkout_observation)
-    sources = { 'lib/timeout.rb' => "TIMEOUT = 1\n" }
+    sources = project_sources
     Module.new do
       define_singleton_method(:execute) do |command:, cwd:|
         command_log << command
@@ -88,7 +89,7 @@ RSpec.describe 'Factory issue delivery' do
   before do
     FileUtils.mkdir_p(File.join(workspace, 'lib'))
     FileUtils.mkdir_p(File.join(workspace, '.git'))
-    File.write(File.join(workspace, 'lib/timeout.rb'), "TIMEOUT = 1\n")
+    project_sources.each { |path, bytes| File.write(File.join(workspace, path), bytes) }
     stub_const('Legion::Extensions::Codegen::Runners::FromGap', codegen)
     stub_const('Legion::Extensions::Github', github_surface)
     stub_const('Legion::Extensions::Exec', Module.new)
@@ -441,5 +442,80 @@ RSpec.describe 'Factory issue delivery' do
     expect(File.read(unrelated)).to eq("USER_WORK = true\n")
     expect(commands).not_to include('git push origin factory/issue-42')
     expect(pr_calls).to be_empty
+  end
+
+  %i[before_copy after_copy destination_edit].each do |phase|
+    it "refuses #{phase} drift without replacing the reviewed digest or losing unrelated edits" do
+      target = File.join(workspace, 'lib/timeout.rb')
+      generated = File.join(tmp_dir, 'generated-1.rb')
+      unrelated = File.join(workspace, 'lib/unrelated.rb')
+      File.write(unrelated, "USER_WORK = true\n")
+      frozen_digest = Digest::SHA256.hexdigest("TIMEOUT = 2\n")
+      receipts = []
+      reviewed = false
+      altered = false
+      allow(shell).to receive(:execute).and_wrap_original do |original, **args|
+        if phase == :before_copy && reviewed && !altered && args[:command] == 'git remote get-url --push --all origin'
+          File.write(generated, "TIMEOUT = 99\n")
+          altered = true
+        end
+        next { success: true, truncated: false, stdout: 'diff' } if args[:command] == 'git diff -- lib/timeout.rb'
+
+        original.call(**args)
+      end
+      allow(FileUtils).to receive(:cp).and_wrap_original do |original, *args, **kwargs|
+        result = original.call(*args, **kwargs)
+        if args.first == generated
+          state = Legion::JSON.load(File.read(File.join(tmp_dir, 'pipeline_state.json')))
+          receipts << state[:prepared_workspace][:writes].first[:written_sha256]
+          File.write(generated, "TIMEOUT = 99\n") if phase == :after_copy
+          File.write(target, "LATER_USER_EDIT = true\n") if phase == :destination_edit
+        end
+        result
+      end
+      result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(
+        work_item: work_item, publication: publication, output_dir: tmp_dir
+      ) do
+        reviewed = true
+        review
+      end
+
+      expect(result[:success]).to be(false)
+      expect(result[:gate_result][:status]).to eq(:passed)
+      expect(result[:delivery]).to include(status: :failed, error: 'artifact_changed')
+      expected = phase == :destination_edit ? "LATER_USER_EDIT = true\n" : "TIMEOUT = 1\n"
+      expect(File.read(target)).to eq(expected)
+      expect(File.read(unrelated)).to eq("USER_WORK = true\n")
+      expect(receipts).to eq(phase == :before_copy ? [] : [frozen_digest])
+      expect(commands.grep(/\Agit (?:add|commit|push) /)).to be_empty
+      expect(pr_calls).to be_empty
+    end
+  end
+
+  %i[all_no_op mixed].each do |batch|
+    it "rejects a #{batch} publication batch before review or checkout while retaining local-only use" do
+      request = work_item
+      if batch == :mixed
+        project_sources['lib/unchanged.rb'] = "UNCHANGED = true\n"
+        File.write(File.join(workspace, 'lib/unchanged.rb'), project_sources['lib/unchanged.rb'])
+        request = work_item.merge(description: 'Edit `lib/timeout.rb` and `lib/unchanged.rb`.')
+      else
+        allow(codegen).to receive(:generate).and_wrap_original do |original, gap:|
+          result = original.call(gap: gap)
+          File.write(result[:file_path], gap[:target_sources].first[:source])
+          result
+        end
+      end
+      runner = Legion::Extensions::Factory::Runners::Factory
+      result = runner.run_pipeline(work_item: request, publication: publication, output_dir: tmp_dir) { raise 'no-op preflight must precede review' }
+
+      expect(result).to include(success: false, status: :delivery_failed)
+      expect(result[:delivery]).to include(reason: :target_not_changed)
+      project_sources.each { |path, bytes| expect(File.read(File.join(workspace, path))).to eq(bytes) }
+      expect(commands.grep(/\Agit (?:checkout|add|commit|push) /)).to be_empty
+      expect(pr_calls).to be_empty
+      local = runner.run_pipeline(work_item: request, output_dir: tmp_dir) { review }
+      expect(local).to include(success: true, delivery: { status: :not_requested })
+    end
   end
 end

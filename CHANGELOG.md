@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.18] - 2026-12-31
+
+### Fixed
+- Bind copied bytes and owned/staged receipts to the original generated-artifact digest, withholding delivery when source or copied bytes change.
+- Reject requested publication batches containing any unchanged target before review, checkout or staging; retain exact committed-path coverage and existing local-only behavior.
+
 ## [0.1.17] - 2026-12-31
 
 ### Fixed
