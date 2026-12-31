@@ -95,6 +95,9 @@ module Legion
             return { success: false, status: :delivery_unknown, delivery: @context[:publication_result],
                      gate_result: @context.dig(:deliver, :gate_result), output_dir: @output_dir }
           end
+          if @context[:work_item] && @work_item.is_a?(Hash) && @context[:work_item] != json_load(json_dump(@work_item))
+            return { success: false, status: :unassessed, error: 'work item changed for saved pipeline', output_dir: @output_dir }
+          end
           return unless @prepared_workspace
 
           cleanup = cleanup_prepared_workspace
@@ -130,7 +133,7 @@ module Legion
 
         def prepare_run
           @context = default_context if @context[:spec] && (@context.dig(:spec, :file_path) != @spec_path || @context[:raw_spec] != ::File.read(@spec_path))
-          @context[:work_item] = @work_item if @work_item.is_a?(Hash) && !@context[:work_item]
+          @context[:work_item] = json_load(json_dump(@work_item)) if @work_item.is_a?(Hash) && !@context[:work_item]
           # A saved score is historical, never proof for the next delivery.
           @context[:completed_stages].delete(:deliver)
           @context.delete(:deliver)
@@ -155,6 +158,10 @@ module Legion
         def stage_define(ctx)
           requirements = ctx[:discover][:requirements]
           target_paths = issue_target_paths
+          if target_paths.is_a?(Hash)
+            ctx[:define] = { tasks: [], task_count: 0, reason: target_paths[:reason] }
+            return
+          end
           if target_paths&.any?
             intent = requirements.join("\n")
             requirements = target_paths.map { |path| { requirement: intent, target_path: path } }
@@ -285,6 +292,8 @@ module Legion
             review_result:   changed.zero? ? review : nil,
             threshold:       @threshold
           )
+          gate[:reason] = @context[:define][:reason] if @context[:define][:reason]
+          gate[:reason] = review[:reason] if review.is_a?(Hash) && review[:status] == :unassessed && review[:reason]
           gate[:reason] = :artifact_changed if changed.positive?
           gate[:evidence].merge!(generation_attempts: @generation_attempts, generation_failures: @generation_failures)
           if gate[:status] == :unassessed
@@ -343,11 +352,16 @@ module Legion
           repo = work_item.dig(:repo, :name).to_s
           return { status: :failed, reason: :repo_missing } if owner.empty? || repo.empty?
 
+          source = ctx[:source_identity]
+          return { status: :failed, reason: :source_identity_unverified } unless verified_source?(source: source)
+
           branch = "factory/#{work_item[:work_item_id]}"
           base = work_item.dig(:repo, :default_branch).to_s
           base = 'main' if base.empty?
           materialized = prepared_workspace_for(branch: branch) ||
-                         Legion::Extensions::Factory::Helpers::CheckoutDelivery.materialize(repo: repo, branch: branch, base: base)
+                         Legion::Extensions::Factory::Helpers::CheckoutDelivery.materialize(
+                           repo: repo, branch: branch, base: base, identity: source, owner: owner, publication: @publication
+                         )
           return materialization_failure(materialized) unless materialized[:success]
 
           remember_workspace(prepared: materialized)
@@ -367,19 +381,32 @@ module Legion
           { status: :ready, owner: owner, repo: repo, base: base, branch: branch, title: work_item[:title] }
         end
 
+        def verified_source?(source:)
+          return false unless @context[:work_item] == json_load(json_dump(@work_item)) && @context[:raw_spec] == ::File.read(@spec_path)
+          return false unless source.is_a?(Hash) && source[:success] == true && source[:files].is_a?(Hash) && !source[:files].empty?
+
+          targets = @context[:define][:tasks].map { |task| task[:target_path] }
+          selected = issue_target_paths
+          selected.is_a?(Array) && selected == targets && source[:files].keys.map(&:to_s).sort == targets.sort
+        end
+
         def configured_remote?(workspace:, owner:, repo:)
-          remote = Legion::Extensions::Exec::Runners::Shell.execute(
-            command: "git remote get-url --push --all #{Shellwords.shellescape(@publication[:remote])}", cwd: workspace
+          Legion::Extensions::Factory::Helpers::CheckoutDelivery.destination_matches?(
+            workspace: workspace, owner: owner, repo: repo, publication: @publication
           )
-          expected = %r{[:/]#{Regexp.escape(owner)}/#{Regexp.escape(repo)}(?:\.git)?\z}i
-          destinations = remote[:stdout].to_s.lines.map(&:strip).reject(&:empty?)
-          remote[:success] && !destinations.empty? && destinations.all? { |destination| destination.match?(expected) }
         end
 
         def commit_and_push(ctx:, workspace:, files:, branch:)
           git = Legion::Extensions::Exec::Runners::Git
+          prepared = @prepared_workspace
+          verified = prepared_workspace_for(branch: branch)
+          return materialization_failure(verified) unless verified[:success]
+          return { status: :failed, reason: :checkout_changed } unless allowed_changes?(workspace: workspace, files: files)
+
           added = git.add(path: workspace, files: files)
           return { status: :failed, reason: :stage_failed, error: git_error(added) } unless added[:success]
+
+          return { status: :failed, reason: :index_changed } unless staged_files_match?(workspace: workspace, writes: prepared[:writes])
 
           ctx[:publication_result] = { status: :unknown, reason: :commit_in_progress }
           save_state
@@ -395,6 +422,18 @@ module Legion
           status_clean = status[:success] && status[:stdout].to_s.strip.empty?
           return { status: :unknown, reason: :commit_verification_failed, error: git_error(status) } unless status_clean
 
+          committed_identity = Legion::Extensions::Factory::Helpers::CheckoutDelivery.checkout_identity(workspace: workspace, base: prepared[:identity][:base])
+          verified = Legion::Extensions::Factory::Helpers::CheckoutDelivery.verify_identity(
+            identity: prepared[:identity], branch: branch, head: committed_identity[:head], writes: prepared[:writes]
+          )
+          work_item = ctx[:work_item]
+          unless committed_identity[:success] && verified[:success] && committed_tree_matches?(workspace: workspace, identity: prepared[:identity],
+                                                                                               files: files) &&
+                 configured_remote?(workspace: workspace, owner: work_item.dig(:repo, :owner), repo: work_item.dig(:repo, :name))
+            return { status: :unknown, reason: :checkout_changed }
+          end
+
+          ctx[:publication_commit] = committed_identity[:head]
           ctx[:publication_result] = { status: :unknown, reason: :push_in_progress }
           save_state
           pushed = git.push(path: workspace, remote: @publication[:remote], branch: branch)
@@ -406,11 +445,50 @@ module Legion
           nil
         end
 
+        def allowed_changes?(workspace:, files:)
+          status = Legion::Extensions::Exec::Runners::Git.status(path: workspace)
+          codes = ['??', ' M']
+          status[:success] && status[:truncated] == false && status[:stdout].to_s.lines.all? do |line|
+            codes.include?(line[0, 2]) && files.include?(line.chomp[3..])
+          end
+        end
+
+        def staged_files_match?(workspace:, writes:)
+          status = Legion::Extensions::Exec::Runners::Git.status(path: workspace)
+          return false unless status[:success] && status[:truncated] == false && status[:stdout].to_s.lines.all? do |line|
+            writes.any? do |write|
+              write[:path] == line.chomp[3..]
+            end
+          end
+
+          writes.all? do |write|
+            result = Legion::Extensions::Exec::Runners::Git.show(path: workspace, ref: ":#{write[:path]}")
+            result[:success] && result[:truncated] == false && ::Digest::SHA256.hexdigest(result[:stdout]) == write[:written_sha256]
+          end
+        end
+
+        def committed_tree_matches?(workspace:, identity:, files:)
+          shell = Legion::Extensions::Exec::Runners::Shell
+          parent = shell.execute(command: Shellwords.join(['git', 'rev-parse', '--verify', '--end-of-options', 'HEAD^']), cwd: workspace)
+          return false unless parent[:success] && parent[:truncated] == false && parent[:stdout].to_s.strip == identity[:head]
+
+          changes = shell.execute(command: Shellwords.join(['git', 'diff', '--name-only', '--no-renames', identity[:base_commit], 'HEAD']), cwd: workspace)
+          changes[:success] && changes[:truncated] == false && changes[:stdout].to_s.lines.map(&:strip).sort == files.sort
+        end
+
         def prepared_workspace_for(branch:)
           prepared = @prepared_workspace
           return unless prepared.is_a?(Hash) && prepared[:branch] == branch && ::File.directory?(prepared[:workspace_path])
 
-          prepared.slice(:workspace_path, :branch, :original_branch).merge(success: true)
+          verified = Legion::Extensions::Factory::Helpers::CheckoutDelivery.verify_identity(
+            identity: prepared[:identity], branch: branch, writes: prepared[:writes]
+          )
+          return verified unless verified[:success]
+          unless configured_remote?(workspace: prepared[:workspace_path], owner: @work_item.dig(:repo, :owner), repo: @work_item.dig(:repo, :name))
+            return { success: false, reason: :remote_unavailable }
+          end
+
+          prepared.slice(:workspace_path, :branch, :original_branch, :identity).merge(success: true)
         end
 
         def materialization_failure(result)
@@ -445,7 +523,12 @@ module Legion
           branch = "factory/#{work_item[:work_item_id]}"
           base = work_item.dig(:repo, :default_branch).to_s
           base = 'main' if base.empty?
-          prepared = Legion::Extensions::Factory::Helpers::CheckoutDelivery.materialize(repo: repo, branch: branch, base: base)
+          source = @context[:source_identity]
+          return { success: false, status: :unassessed, reason: :source_identity_unverified } unless verified_source?(source: source)
+
+          prepared = Legion::Extensions::Factory::Helpers::CheckoutDelivery.materialize(
+            repo: repo, branch: branch, base: base, identity: source, owner: owner, publication: @publication
+          )
           raise IOError, prepared[:error] unless prepared[:success]
 
           remember_workspace(prepared: prepared)
@@ -479,7 +562,7 @@ module Legion
           return unless prepared
 
           @cleanup = Legion::Extensions::Factory::Helpers::CheckoutDelivery.revert(
-            workspace: prepared[:workspace_path], files: prepared[:files], writes: prepared[:writes],
+            workspace: prepared[:workspace_path], files: prepared[:files], writes: prepared[:writes], identity: prepared[:identity],
             branch: prepared[:branch], original_branch: prepared[:original_branch]
           )
           @context[:cleanup] = @cleanup
@@ -579,7 +662,7 @@ module Legion
           manifest_path = ::File.join(manifest_dir.to_s, manifest_name) if manifest_dir
           if manifest_path && ::File.file?(manifest_path)
             manifest = json_load(::File.read(manifest_path))
-            return manifest[:targets] if manifest.is_a?(Hash) && manifest[:targets].is_a?(Array)
+            return validate_target_paths(paths: manifest[:targets], reviewed: true) if manifest.is_a?(Hash) && manifest[:targets].is_a?(Array)
           end
 
           description = @work_item[:description].to_s
@@ -587,7 +670,27 @@ module Legion
           candidates = description.scan(%r{(?:^|[\s`/(])((?:lib|spec)/[\w./-]+\.rb)(?::\d+)?}).flatten
           paths = candidates.map { |path| path.sub(/:\d+\z/, '') }
 
-          paths.grep(%r{\A(?:lib|spec)/[\w.-]+(?:/[\w.-]+)*\.rb\z})
+          validate_target_paths(paths: paths, reviewed: false)
+        end
+
+        def validate_target_paths(paths:, reviewed:)
+          invalid = { success: false, reason: :invalid_targets }
+          return invalid unless paths.all? do |path|
+            path.is_a?(String) && path.match?(%r{\A(?:lib|spec)/[\w.-]+(?:/[\w.-]+)*\.rb\z}) && !path.split('/').intersect?(%w[. ..])
+          end
+          return invalid if reviewed && paths.uniq.size != paths.size
+
+          unique = paths.uniq
+          root = Legion::Extensions::Factory.settings[:checkout_root]
+          if root.is_a?(String) && @work_item.dig(:repo, :name).is_a?(String)
+            source = ::File.join(root, @work_item[:repo][:name])
+            resolved = unique.map do |path|
+              target = ::File.join(source, path)
+              ::File.exist?(target) ? ::File.realpath(target) : ::File.expand_path(target)
+            end
+            return invalid if resolved.uniq.size != unique.size
+          end
+          unique
         end
 
         def codegen_available?
@@ -619,10 +722,12 @@ module Legion
           # replaces the on-disk sibling source when one exists, annotated with the
           # API names its rewrite removed from and added to the on-disk file.
           sources = [primary]
+          disk_sources = [primary]
           issue_sibling_target_paths(relative).each do |sibling|
             disk = issue_target_source(root: root, relative: sibling)
             next unless disk
 
+            disk_sources << disk
             proposed = proposed_target_source(artifacts: artifacts, relative: sibling)
             if proposed
               delta = sibling_api_delta(disk[:source], proposed[:source])
@@ -634,13 +739,48 @@ module Legion
             end
           end
 
+          captured = capture_source_identity(root: root, sources: disk_sources)
+          return captured unless captured[:success]
+
+          issue_gap_payload(task: task, sources: sources)
+        end
+
+        def issue_gap_payload(task:, sources:)
           gap = {
             id: task[:id], type: :existing_file, intent: task[:requirement],
-            repro: @work_item[:description].to_s, target_sources: sources, target_paths: [relative]
+            repro: @work_item[:description].to_s, target_sources: sources, target_paths: [task[:target_path]]
           }
           feedback = issue_repair_feedback(task: task)
           gap[:repair_feedback] = feedback unless feedback.empty?
           gap
+        end
+
+        def capture_source_identity(root:, sources:)
+          files = sources.to_h { |source| [source[:path], ::Digest::SHA256.hexdigest(source[:source])] }
+          canonical = ::File.realpath(root)
+          saved = @context[:source_identity]
+          if saved
+            return { success: false, reason: :source_changed } unless saved[:workspace_path] == canonical && saved[:files].transform_keys(&:to_s) == files
+
+            return { success: true }
+          end
+          base = @work_item.dig(:repo, :default_branch).to_s
+          base = 'main' if base.empty?
+          identity = if defined?(Legion::Extensions::Exec::Runners::Shell) && defined?(Legion::Extensions::Exec::Runners::Git)
+                       Legion::Extensions::Factory::Helpers::CheckoutDelivery.checkout_identity(workspace: canonical, base: base)
+                     else
+                       { success: false, workspace_path: canonical, base: base }
+                     end
+          identity[:files] = files
+          if identity[:success]
+            verified = Legion::Extensions::Factory::Helpers::CheckoutDelivery.verify_identity(identity: identity, branch: identity[:branch])
+            return { success: false, reason: :source_changed } unless verified[:success] && identity[:head] == identity[:base_commit]
+          elsif defined?(Legion::Extensions::Exec::Runners::Shell) && defined?(Legion::Extensions::Exec::Runners::Git)
+            return { success: false, reason: :source_identity_unverified }
+          end
+          @context[:source_identity] = identity
+          save_state
+          { success: true }
         end
 
         def issue_repair_feedback(task:)
@@ -700,7 +840,7 @@ module Legion
         def defined_api_names(source)
           text = source.to_s
           names = text.scan(/^ *def (?:self\.)?([a-z_]\w*[?!]?)/).flatten
-          text.scan(/^ *m?attr_(?:read|write|accessor)s? +(.*)$/).each do |decl|
+          text.scan(/^ *m?attr_(?:read|write|accessor)s? +(.*)$/).flatten.each do |decl|
             decl.split(',').each do |name|
               candidate = name.strip.delete_prefix(':')
               names << candidate if candidate.match?(/\A[a-z_]\w*[?!]?\z/)
@@ -727,7 +867,7 @@ module Legion
 
         def run_codegen_task(task, artifacts)
           gap = issue_codegen_gap(task: task, artifacts: artifacts)
-          return fail_task(task, :checkout_unavailable) if gap in { reason: :checkout_unavailable }
+          return fail_task(task, gap[:reason]) if gap in { success: false }
 
           gap ||= { id: task[:id], type: :runner_method, intent: task[:requirement] } unless @work_item.is_a?(Hash)
           return fail_task(task, :target_path_missing) unless gap

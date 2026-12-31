@@ -4,7 +4,8 @@ require 'spec_helper'
 require 'legion/extensions/factory/helpers/checkout_delivery'
 
 RSpec.describe Legion::Extensions::Factory::Helpers::CheckoutDelivery do
-  let(:root) { Dir.mktmpdir('factory-checkout-', 'tmp') }
+  include_context 'native checkout observations'
+  let(:root) { File.realpath(Dir.mktmpdir('factory-checkout-', 'tmp')) }
   let(:workspace) { File.join(root, 'lex-exec') }
   let(:branch) { 'factory/issue-42' }
   let(:commands) { [] }
@@ -12,29 +13,33 @@ RSpec.describe Legion::Extensions::Factory::Helpers::CheckoutDelivery do
   let(:branch_exists) { false }
   let(:shell) do
     command_log = commands
+    observation = method(:checkout_observation)
     branch_name = branch
     current = current_branch
     exists = branch_exists
     Module.new do
       define_singleton_method(:execute) do |command:, cwd:|
         command_log << command
+        result = observation.call(command: command, cwd: cwd, head: 'a' * 40, branch: current)
+        next result if result
+
         case command
         when 'git status --porcelain'
-          { success: true, stdout: '' }
+          { success: true, truncated: false, stdout: '' }
         when "git branch -v --list #{branch_name}"
-          { success: true, stdout: exists ? "  #{branch_name}\n" : '' }
+          { success: true, truncated: false, stdout: exists ? "  #{branch_name}\n" : '' }
         when 'git branch --show-current'
-          { success: true, stdout: "#{current}\n" }
-        when "git checkout -b #{branch_name} main"
+          { success: true, truncated: false, stdout: "#{current}\n" }
+        when "git checkout -b #{branch_name} #{'a' * 40}"
           current = branch_name
           exists = true
-          { success: true, stdout: '' }
+          { success: true, truncated: false, stdout: '' }
         when 'git checkout main'
           current = 'main'
-          { success: true, stdout: '' }
+          { success: true, truncated: false, stdout: '' }
         when "git checkout #{branch_name}"
           current = branch_name
-          { success: true, stdout: '' }
+          { success: true, truncated: false, stdout: '' }
         else
           raise "unexpected command #{command.inspect} in #{cwd}"
         end
@@ -43,7 +48,7 @@ RSpec.describe Legion::Extensions::Factory::Helpers::CheckoutDelivery do
   end
 
   before do
-    FileUtils.mkdir_p(workspace)
+    FileUtils.mkdir_p(File.join(workspace, '.git'))
     stub_const('Legion::Extensions::Exec::Runners::Shell', shell)
   end
 
@@ -53,7 +58,7 @@ RSpec.describe Legion::Extensions::Factory::Helpers::CheckoutDelivery do
     result = described_class.materialize(repo: 'lex-exec', branch: branch, base: 'main', checkout_root: root)
 
     expect(result).to include(success: true, workspace_path: workspace, branch: branch, original_branch: 'main')
-    expect(commands).to include("git checkout -b #{branch} main", 'git branch --show-current')
+    expect(commands).to include("git checkout -b #{branch} #{'a' * 40}", 'git branch --show-current')
   end
 
   context 'with an existing branch' do
@@ -64,7 +69,7 @@ RSpec.describe Legion::Extensions::Factory::Helpers::CheckoutDelivery do
 
       expect(result[:success]).to be true
       expect(commands).to include("git checkout #{branch}")
-      expect(commands).not_to include("git checkout -b #{branch} main")
+      expect(commands).not_to include("git checkout -b #{branch} #{'a' * 40}")
     end
   end
 
@@ -110,7 +115,7 @@ RSpec.describe Legion::Extensions::Factory::Helpers::CheckoutDelivery do
 
   it 'fails when branch creation fails' do
     allow(shell).to receive(:execute).and_wrap_original do |original, command:, cwd:|
-      next { success: false, stderr: 'branch creation failed' } if command == "git checkout -b #{branch} main"
+      next { success: false, stderr: 'branch creation failed' } if command == "git checkout -b #{branch} #{'a' * 40}"
 
       original.call(command: command, cwd: cwd)
     end
@@ -122,7 +127,7 @@ RSpec.describe Legion::Extensions::Factory::Helpers::CheckoutDelivery do
 
   it 'fails when the created branch cannot be verified' do
     allow(shell).to receive(:execute).and_wrap_original do |original, command:, cwd:|
-      next { success: true, stdout: "main\n" } if command == 'git branch --show-current'
+      next { success: true, truncated: false, stdout: "main\n" } if command == 'git branch --show-current'
 
       original.call(command: command, cwd: cwd)
     end

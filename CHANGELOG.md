@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.17] - 2026-12-31
+
+### Fixed
+- Verify canonical Git checkout, frozen source/base, selected branch and declared GitHub destination before checkout or publication effects; preserve conflicting input and hold unverified saved proposals.
+- Deduplicate automatic issue references and reject duplicate or aliased reviewed targets before generation.
+- Flatten captured attribute declarations in Factory API-delta parsing to avoid a sibling proposal crash; keep existing parser semantics.
+
 ## [0.1.16] - 2026-12-31
 
 ### Fixed

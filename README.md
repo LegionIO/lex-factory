@@ -86,6 +86,16 @@ Automatic local host verification requires the existing work-item `config.valida
 
 Factory records each copied path's prior bytes, mode and digest and its exact write in pipeline state before copying. Rejected or interrupted review restores only unchanged owned writes. A later edit or branch change stays intact and yields `cleanup_conflict` beside the original failure. Old filename-only state cannot authorize cleanup. No file checkout or directory-wide deletion is used for restoration.
 
+## Checkout and source identity
+
+Issue proposals keep the canonical source location and original file digests in existing pipeline state. When the native Exec Git helpers are available during capture, Factory also binds the repository top-level, Git directory, requested base commit, source HEAD and branch. Source bytes must match that immutable base. Read-only inspection uses the existing Exec APIs; no checkout is repaired or silently redirected.
+
+Before selected project verification or publication touches a checkout, Factory verifies those saved inputs, the unchanged request/specification, current target selection and branch. It verifies the prepared checkout again before staging, the staged bytes before commit, and the committed parent/file set and declared GitHub destination before push. A wrong root, moved base, changed source, old unverified proposal or conflicting bytes yields a refusal. Existing files and prior references remain available; a retry cannot silently adopt new input.
+
+Standalone specification generation and state reads need no Git checkout. Existing inert work-item proposal generation can still run without Exec, but its unverified identity cannot authorize a later checkout or publication. Start a separately identified request with native verification for such work rather than editing historical proof. The existing publication implementation targets GitHub's default public endpoint; a same-suffix remote on another service is refused before materialization.
+
+Repeated automatic references produce one task per target in first-occurrence order. Duplicate or aliased reviewed manifest targets are invalid before generation. The sibling API-delta parser now handles captured attribute declarations without crashing; its existing limited attribute semantics are otherwise unchanged. No new language parser or Codegen private API is used.
+
 ## Resume a failed generation
 
 Run the same specification again with the same output directory. Each invocation makes at most one call for each eligible requirement. There is no timer or automatic retry loop. The initial call and two retries are available by default. Set `extensions.factory.max_retries_per_stage` to `0` to disable retries.

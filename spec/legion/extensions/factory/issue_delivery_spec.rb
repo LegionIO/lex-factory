@@ -4,8 +4,9 @@ require 'spec_helper'
 
 RSpec.describe 'Factory issue delivery' do
   include_context 'measured validator review'
+  include_context 'native checkout observations'
 
-  let(:tmp_dir) { Dir.mktmpdir('factory-delivery-', 'tmp') }
+  let(:tmp_dir) { File.realpath(Dir.mktmpdir('factory-delivery-', 'tmp')) }
   let(:checkout_root) { File.join(tmp_dir, 'checkouts') }
   let(:workspace) { File.join(checkout_root, 'lex-exec') }
   let(:work_item) do
@@ -47,27 +48,36 @@ RSpec.describe 'Factory issue delivery' do
   end
   let(:shell) do
     branch = 'main'
+    head = 'a' * 40
     command_log = commands
+    observation = method(:checkout_observation)
+    sources = { 'lib/timeout.rb' => "TIMEOUT = 1\n" }
     Module.new do
       define_singleton_method(:execute) do |command:, cwd:|
         command_log << command
+        result = observation.call(command: command, cwd: cwd, head: head, branch: branch, sources: sources)
+        next result if result
+
         case command
-        when 'git status --porcelain', 'git add lib/timeout.rb', /\Agit commit -m /, 'git push origin factory/issue-42'
-          { success: true, stdout: '' }
+        when 'git status --porcelain', 'git add lib/timeout.rb', 'git push origin factory/issue-42'
+          { success: true, truncated: false, stdout: '' }
         when 'git branch -v --list factory/issue-42'
-          { success: true, stdout: branch == 'factory/issue-42' ? "* #{branch}\n" : '' }
+          { success: true, truncated: false, stdout: branch == 'factory/issue-42' ? "* #{branch}\n" : '' }
         when 'git branch --show-current'
-          { success: true, stdout: "#{branch}\n" }
-        when 'git checkout -b factory/issue-42 main'
+          { success: true, truncated: false, stdout: "#{branch}\n" }
+        when /\Agit commit -m /
+          head = 'b' * 40
+          { success: true, truncated: false, stdout: '' }
+        when "git checkout -b factory/issue-42 #{'a' * 40}"
           branch = 'factory/issue-42'
-          { success: true, stdout: '' }
+          { success: true, truncated: false, stdout: '' }
         when 'git checkout main'
           branch = 'main'
-          { success: true, stdout: '' }
+          { success: true, truncated: false, stdout: '' }
         when 'git remote get-url --push --all origin'
-          { success: true, stdout: "git@github.com:LegionIO/lex-exec.git\n" }
+          { success: true, truncated: false, stdout: "git@github.com:LegionIO/lex-exec.git\n" }
         when 'git diff -- lib/timeout.rb'
-          { success: true, stdout: File.read(File.join(cwd, 'lib/timeout.rb')) == "TIMEOUT = 2\n" ? 'diff' : '' }
+          { success: true, truncated: false, stdout: File.read(File.join(cwd, 'lib/timeout.rb')) == "TIMEOUT = 2\n" ? 'diff' : '' }
         else
           raise "unexpected git command #{command.inspect} in #{cwd}"
         end
@@ -77,6 +87,7 @@ RSpec.describe 'Factory issue delivery' do
 
   before do
     FileUtils.mkdir_p(File.join(workspace, 'lib'))
+    FileUtils.mkdir_p(File.join(workspace, '.git'))
     File.write(File.join(workspace, 'lib/timeout.rb'), "TIMEOUT = 1\n")
     stub_const('Legion::Extensions::Codegen::Runners::FromGap', codegen)
     stub_const('Legion::Extensions::Github', github_surface)
@@ -213,7 +224,7 @@ RSpec.describe 'Factory issue delivery' do
   it 'does not create a pull request when branch creation fails' do
     shell = Legion::Extensions::Exec::Runners::Shell
     allow(shell).to receive(:execute).and_wrap_original do |original, command:, cwd:|
-      next { success: false, stderr: 'branch creation failed' } if command == 'git checkout -b factory/issue-42 main'
+      next { success: false, stderr: 'branch creation failed' } if command == "git checkout -b factory/issue-42 #{'a' * 40}"
 
       original.call(command: command, cwd: cwd)
     end
@@ -237,7 +248,7 @@ RSpec.describe 'Factory issue delivery' do
     result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(work_item: work_item, output_dir: tmp_dir) { review }
 
     expect(result).to include(success: true, status: :passed, delivery: { status: :not_requested })
-    expect(commands).to be_empty
+    expect(commands.grep(/\Agit (?:checkout|add|commit|push) /)).to be_empty
     expect(pr_calls).to be_empty
     expect(File.read(File.join(workspace, 'lib/timeout.rb'))).to eq("TIMEOUT = 1\n")
   end
@@ -248,7 +259,7 @@ RSpec.describe 'Factory issue delivery' do
       expect(result).to include(success: false, status: :delivery_failed)
       expect(result[:gate_result][:status]).to eq(:passed)
     end
-    expect(commands).to be_empty
+    expect(commands.grep(/\Agit (?:checkout|add|commit|push) /)).to be_empty
     expect(pr_calls).to be_empty
   end
 
@@ -291,7 +302,7 @@ RSpec.describe 'Factory issue delivery' do
   it 'rejects a configured remote with another push destination before copying or pushing' do
     allow(shell).to receive(:execute).and_wrap_original do |original, **args|
       if args[:command] == 'git remote get-url --push --all origin'
-        next { success: true, stdout: "git@github.com:LegionIO/lex-exec.git\ngit@github.com:other/project.git\n" }
+        next { success: true, truncated: false, stdout: "git@github.com:LegionIO/lex-exec.git\ngit@github.com:other/project.git\n" }
       end
 
       original.call(**args)
@@ -303,6 +314,131 @@ RSpec.describe 'Factory issue delivery' do
     expect(result).to include(success: false, status: :delivery_failed)
     expect(result[:delivery]).to include(reason: :remote_unavailable)
     expect(File.read(File.join(workspace, 'lib/timeout.rb'))).to eq("TIMEOUT = 1\n")
+    expect(commands).not_to include('git push origin factory/issue-42')
+    expect(pr_calls).to be_empty
+  end
+
+  it 'holds a wrong top-level, moved base or changed source before mutation and on retry' do
+    runner = Legion::Extensions::Factory::Runners::Factory
+    drift = nil
+    changed = false
+    allow(shell).to receive(:execute).and_wrap_original do |original, **args|
+      query = Shellwords.split(args[:command])
+      next { success: true, truncated: false, stdout: File.dirname(workspace) } if changed && drift == :top_level && query == %w[git rev-parse --show-toplevel]
+      next { success: true, truncated: false, stdout: 'c' * 40 } if changed && drift == :base && query.last == 'main^{commit}'
+
+      original.call(**args)
+    end
+    %i[top_level base source].each do |scenario|
+      drift = scenario
+      changed = false
+      output = File.join(tmp_dir, drift.to_s)
+      result = runner.run_pipeline(work_item: work_item, publication: publication, output_dir: output) do
+        changed = true
+        File.write(File.join(workspace, 'lib/timeout.rb'), "USER_EDIT = true\n") if drift == :source
+        review
+      end
+      expect(result).to include(success: false, status: :delivery_failed)
+      expect(result[:delivery]).to include(reason: :checkout_identity_changed)
+      expected = drift == :source ? "USER_EDIT = true\n" : "TIMEOUT = 1\n"
+      expect(File.read(File.join(workspace, 'lib/timeout.rb'))).to eq(expected)
+      expect(runner.run_pipeline(work_item: work_item, publication: publication, output_dir: output) { review }[:success]).to be(false)
+      expect(File.read(File.join(workspace, 'lib/timeout.rb'))).to eq(expected)
+    end
+    expect(commands.grep(/\Agit (?:checkout|add|commit|push) /)).to be_empty
+    expect(pr_calls).to be_empty
+  end
+
+  it 'rejects a same-suffix non-GitHub remote before materialization' do
+    allow(shell).to receive(:execute).and_wrap_original do |original, **args|
+      if args[:command] == 'git remote get-url --push --all origin'
+        next { success: true, truncated: false, stdout: 'ssh://git@other.example/LegionIO/lex-exec.git' }
+      end
+
+      original.call(**args)
+    end
+    result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(work_item: work_item, publication: publication, output_dir: tmp_dir) { review }
+    expect(result).to include(success: false, status: :delivery_failed)
+    expect(result[:delivery]).to include(reason: :remote_unavailable)
+    expect(commands.grep(/\Agit (?:checkout|add|commit|push) /)).to be_empty
+    expect(pr_calls).to be_empty
+  end
+
+  it 'holds a prepared checkout changed by review before staging and preserves the conflicting bytes' do
+    test_runner = Module.new
+    test_runner.define_singleton_method(:verify_project) do |worktree_path:|
+      File.write(File.join(worktree_path, 'lib/timeout.rb'), "USER_EDIT = true\n")
+      {}
+    end
+    closure = review
+    quality_gate = Module.new
+    quality_gate.define_singleton_method(:measure) { |**| closure }
+    stub_const('Legion::Extensions::Validator::Helpers::TestRunner', test_runner)
+    stub_const('Legion::Extensions::Validator::Helpers::QualityGate', quality_gate)
+    result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(
+      work_item: work_item.merge(config: { validation: { enabled: true } }), publication: publication, output_dir: tmp_dir
+    )
+
+    expect(result[:success]).to be(false)
+    expect(result[:gate_result][:status]).to eq(:passed)
+    expect(result[:cleanup]).to include(status: :cleanup_conflict)
+    expect(File.read(File.join(workspace, 'lib/timeout.rb'))).to eq("USER_EDIT = true\n")
+    expect(commands.grep(/\Agit (?:add|commit|push) /)).to be_empty
+    expect(pr_calls).to be_empty
+  end
+
+  %i[specification work_item].each do |changed_input|
+    it "refuses changed #{changed_input} input before checkout effects" do
+      result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(
+        work_item: work_item, publication: publication, output_dir: tmp_dir
+      ) do
+        if changed_input == :specification
+          File.write(File.join(tmp_dir, 'spec.md'), "# Changed request\n## Requirements\n- Different task\n")
+        else
+          work_item[:title] = 'Changed request'
+        end
+        review
+      end
+      expect(result).to include(success: false, status: :delivery_failed)
+      expect(result[:delivery]).to include(reason: :source_identity_unverified)
+      expect(File.read(File.join(workspace, 'lib/timeout.rb'))).to eq("TIMEOUT = 1\n")
+      expect(commands.grep(/\Agit (?:checkout|add|commit|push) /)).to be_empty
+      expect(pr_calls).to be_empty
+    end
+  end
+
+  it 'keeps an old proposal without verified source identity from entering checkout effects' do
+    runner = Legion::Extensions::Factory::Runners::Factory
+    runner.run_pipeline(work_item: work_item, output_dir: tmp_dir) { review }
+    path = File.join(tmp_dir, 'pipeline_state.json')
+    state = Legion::JSON.load(File.read(path))
+    state.delete(:source_identity)
+    File.write(path, Legion::JSON.dump(state))
+    commands.clear
+    expect(codegen).not_to receive(:generate)
+
+    result = runner.run_pipeline(work_item: work_item, publication: publication, output_dir: tmp_dir) { review }
+    expect(result).to include(success: false, status: :delivery_failed)
+    expect(result[:delivery]).to include(reason: :source_identity_unverified)
+    expect(commands).to be_empty
+    expect(pr_calls).to be_empty
+  end
+
+  it 'holds an unexpected committed path without pushing or discarding unrelated bytes' do
+    unrelated = File.join(workspace, 'lib/unrelated.rb')
+    File.write(unrelated, "USER_WORK = true\n")
+    allow(shell).to receive(:execute).and_wrap_original do |original, **args|
+      if Shellwords.split(args[:command]).first(4) == %w[git diff --name-only --no-renames]
+        next { success: true, truncated: false, stdout: "lib/timeout.rb\nlib/unrelated.rb\n" }
+      end
+
+      original.call(**args)
+    end
+    result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(work_item: work_item, publication: publication, output_dir: tmp_dir) { review }
+
+    expect(result).to include(success: false, status: :delivery_unknown)
+    expect(result[:delivery]).to include(reason: :checkout_changed)
+    expect(File.read(unrelated)).to eq("USER_WORK = true\n")
     expect(commands).not_to include('git push origin factory/issue-42')
     expect(pr_calls).to be_empty
   end

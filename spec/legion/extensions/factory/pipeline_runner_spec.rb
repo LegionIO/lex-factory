@@ -467,4 +467,26 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
 
     expect(state.dig(:define, :tasks).map { |task| task[:target_path] }).to eq(targets)
   end
+
+  it 'handles captured attribute declarations while computing a sibling API delta' do
+    expect(runner.send(:defined_api_names, "attr_accessor :first, :second\n")).to contain_exactly('first', 'second')
+  end
+
+  it 'defines one task for repeated automatic references and rejects duplicate reviewed targets' do
+    work_item = { repo: { name: 'legion-data' }, source_ref: 'example/legion-data#1',
+                  description: 'Edit `lib/legion/data.rb` and verify `lib/legion/data.rb`.' }
+    runner.run(work_item: work_item)
+    expect(state[:define][:tasks].map { |task| task[:target_path] }).to eq(['lib/legion/data.rb'])
+    manifest = File.join(tmp_dir, 'legion-data-1.json')
+    File.symlink('data.rb', File.join(checkout_root_dir, 'legion-data/lib/legion/alias.rb'))
+    [['lib/legion/data.rb', 'lib/legion/data.rb'], ['lib/legion/data.rb', 'lib/legion/alias.rb']].each_with_index do |targets, index|
+      File.write(manifest, Legion::JSON.dump({ targets: targets }))
+      second = File.join(tmp_dir, "reviewed-#{index}")
+      Legion::Settings.with_overlay(extensions: { factory: { manifest_dir: tmp_dir } }) do
+        result = described_class.new(spec_path: spec_path, output_dir: second).run(work_item: work_item)
+        expect(result[:gate_result]).to include(status: :unassessed, reason: :invalid_targets)
+        expect(result[:gate_result][:evidence]).to include(generation_attempts: 0)
+      end
+    end
+  end
 end

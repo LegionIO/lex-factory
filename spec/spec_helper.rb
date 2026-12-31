@@ -91,6 +91,29 @@ RSpec.shared_context 'issue checkout fixtures' do
   after { FileUtils.remove_entry(checkout_root_dir) }
 end
 
+RSpec.shared_context 'native checkout observations' do
+  def checkout_observation(command:, cwd:, head:, branch:, sources: {})
+    args = Shellwords.split(command).drop(1)
+    value = case args
+            when %w[rev-parse --show-toplevel] then File.realpath(cwd)
+            when %w[rev-parse --absolute-git-dir] then File.join(File.realpath(cwd), '.git')
+            when ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'],
+                 ['rev-parse', '--verify', '--end-of-options', 'factory/issue-42^{commit}'] then head
+            when ['rev-parse', '--verify', '--end-of-options', 'main^{commit}'], ['rev-parse', '--verify', '--end-of-options', 'HEAD^'] then 'a' * 40
+            when %w[branch --show-current] then branch
+            else
+              if args.first == 'show' && args.last.start_with?('a' * 40)
+                sources[args.last.split(':', 2).last]
+              elsif args.first == 'show' && args.last.start_with?(':')
+                File.binread(File.join(cwd, args.last.delete_prefix(':')))
+              elsif args.first(3) == %w[diff --name-only --no-renames]
+                sources.keys.reject { |path| File.binread(File.join(cwd, path)) == sources[path] }.join("\n")
+              end
+            end
+    { success: true, truncated: false, stdout: value } if value
+  end
+end
+
 RSpec.configure do |config|
   config.expect_with :rspec do |expectations|
     expectations.include_chain_clauses_in_custom_matcher_descriptions = true
