@@ -3,6 +3,7 @@
 require 'digest'
 require 'shellwords'
 require 'legion/logging'
+require 'legion/extensions/factory/settings'
 
 module Legion
   module Extensions
@@ -12,8 +13,11 @@ module Legion
           # Deliver into the existing local checkout of the target repository.
           # Never clones, creates worktrees, stashes, or forces: a missing, non-repository,
           # or dirty checkout fails the stage instead of being repaired.
+
           extend self
+
           extend Legion::Logging::Helper
+          extend Legion::Settings::Helper
 
           def checkout_identity(workspace:, base:, **)
             return identity_failure unless defined?(Legion::Extensions::Exec::Runners::Shell)
@@ -62,6 +66,7 @@ module Legion
           end
 
           def materialize(repo:, branch:, base:, checkout_root: nil, identity: nil, owner: nil, publication: nil, **)
+            log.info 'operation=factory_checkout status=requested'
             location = resolve_workspace(repo: repo, checkout_root: checkout_root)
             return location unless location[:success]
 
@@ -104,10 +109,8 @@ module Legion
             cleanup_conflict(reason: :restore_failed)
           end
 
-          private
-
-          def resolve_workspace(repo:, checkout_root:)
-            root = checkout_root || Legion::Extensions::Factory.settings[:checkout_root]
+          def resolve_workspace(repo:, checkout_root:, **)
+            root = checkout_root || settings[:checkout_root]
             unless root.is_a?(String) && ::File.directory?(root)
               return { success: false, reason: :checkout_unavailable, error: 'configure an existing extensions.factory.checkout_root' }
             end
@@ -120,7 +123,7 @@ module Legion
             { success: true, workspace_path: workspace }
           end
 
-          def materialization_identity(workspace:, base:, identity:)
+          def materialization_identity(workspace:, base:, identity:, **)
             expected = identity || checkout_identity(workspace: workspace, base: base)
             return identity_failure unless expected.is_a?(Hash) && expected[:success] && expected[:workspace_path] == workspace &&
                                            expected[:base] == base && expected[:head] == expected[:base_commit]
@@ -129,7 +132,7 @@ module Legion
             verified[:success] ? expected : verified
           end
 
-          def select_branch(workspace:, branch:, identity:)
+          def select_branch(workspace:, branch:, identity:, **)
             status = git(workspace, 'git status --porcelain')
             return checkout_not_repository(workspace: workspace) unless status[:success]
             return checkout_dirty(workspace: workspace, output: status[:stdout]) unless clean?(status[:stdout])
@@ -145,6 +148,7 @@ module Legion
           end
 
           def identity_failure
+            log.warn 'operation=factory_checkout status=refused reason=identity_changed'
             { success: false, reason: :checkout_identity_changed, error: 'checkout identity or frozen source is unverified or changed' }
           end
 
@@ -152,7 +156,7 @@ module Legion
             value.is_a?(String) && value.match?(/\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z/)
           end
 
-          def git_value(workspace:, arguments:)
+          def git_value(workspace:, arguments:, **)
             result = git(workspace, Shellwords.join(['git', *arguments]))
             return unless result[:success] && result[:truncated] == false && result[:stdout].is_a?(String)
 
@@ -160,7 +164,7 @@ module Legion
             value unless value.empty?
           end
 
-          def source_files_match?(identity:, writes:)
+          def source_files_match?(identity:, writes:, **)
             return true unless identity[:files].is_a?(Hash) && !identity[:files].empty?
             return false unless defined?(Legion::Extensions::Exec::Runners::Git)
 
@@ -178,21 +182,21 @@ module Legion
             end
           end
 
-          def valid_writes?(files:, writes:)
+          def valid_writes?(files:, writes:, **)
             writes.is_a?(Array) && writes.all?(Hash) && Array(files).all?(String) &&
               writes.all? { |write| write[:path].is_a?(String) } && Array(files).sort == writes.map { |write| write[:path] }.sort
           end
 
-          def cleanup_conflict(reason:, paths: [])
+          def cleanup_conflict(reason:, paths: [], **)
             { success: false, status: :cleanup_conflict, reason: reason, paths: paths }
           end
 
-          def current_branch?(workspace:, branch:)
+          def current_branch?(workspace:, branch:, **)
             current = git(workspace, 'git branch --show-current')
             current[:success] && current[:stdout].to_s.strip == branch
           end
 
-          def restore_branch(workspace:, branch:, original_branch:)
+          def restore_branch(workspace:, branch:, original_branch:, **)
             status = git(workspace, 'git status --porcelain')
             return cleanup_conflict(reason: :checkout_dirty) unless status[:success] && clean?(status[:stdout])
             return cleanup_conflict(reason: :branch_changed) unless current_branch?(workspace: workspace, branch: branch)
@@ -204,7 +208,7 @@ module Legion
             { success: true, status: :restored }
           end
 
-          def restore_target(workspace:, relative:)
+          def restore_target(workspace:, relative:, **)
             return unless relative.is_a?(String) && relative.match?(%r{\A(?:[\w.-]+/)*[\w.-]+\.rb\z}) &&
                           !relative.split('/').intersect?(%w[. ..])
 
@@ -214,7 +218,7 @@ module Legion
             target if parent == root || parent.start_with?("#{root}/")
           end
 
-          def restore_write(workspace:, write:)
+          def restore_write(workspace:, write:, **)
             target = restore_target(workspace: workspace, relative: write[:path])
             return false unless target
             return false if ::File.symlink?(target)
@@ -227,7 +231,7 @@ module Legion
             true
           end
 
-          def restore_existing(target:, write:)
+          def restore_existing(target:, write:, **)
             return false unless write[:before].is_a?(String) && write[:before_mode].is_a?(Integer)
 
             before = write[:before].unpack1('m')
@@ -240,12 +244,12 @@ module Legion
             true
           end
 
-          def unchanged_write?(target:, write:)
+          def unchanged_write?(target:, write:, **)
             ::Digest::SHA256.file(target).hexdigest == write[:written_sha256] &&
               (::File.stat(target).mode & 0o7777) == write[:written_mode]
           end
 
-          def ensure_branch(workspace:, branch:, base:, branches:)
+          def ensure_branch(workspace:, branch:, base:, branches:, **)
             return { success: true } if branches.include?("* #{branch}")
 
             command = if branches.empty?
@@ -260,18 +264,18 @@ module Legion
             { success: false, reason: reason, error: git_error(result) }
           end
 
-          def checkout_missing(workspace:)
+          def checkout_missing(workspace:, **)
             { success: false, reason: :checkout_missing, error: "local checkout missing: #{workspace}" }
           end
 
-          def checkout_not_repository(workspace:)
+          def checkout_not_repository(workspace:, **)
             {
               success: false, reason: :checkout_not_repository,
               error: "local checkout is not a git repository: #{workspace}"
             }
           end
 
-          def checkout_dirty(workspace:, output:)
+          def checkout_dirty(workspace:, output:, **)
             { success: false, reason: :checkout_dirty, error: dirty_error(workspace, output) }
           end
 
@@ -279,7 +283,7 @@ module Legion
             { success: false, reason: :branch_check_failed, error: git_error(result) }
           end
 
-          def branch_verification_failed(result, branch:)
+          def branch_verification_failed(result, branch:, **)
             error = result[:success] ? "current branch is not #{branch}" : git_error(result)
             { success: false, reason: :branch_verification_failed, error: error }
           end

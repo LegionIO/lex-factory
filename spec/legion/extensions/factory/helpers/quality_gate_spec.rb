@@ -73,15 +73,16 @@ RSpec.describe Legion::Extensions::Factory::Helpers::QualityGate do
     end
 
     it 'uses the extension threshold without treating approval as an override' do
-      config = Legion::Extensions::Factory.settings.merge(satisfaction_threshold: 0.95)
-      allow(Legion::Extensions::Factory).to receive(:settings).and_return(config)
-      expect(gate).to include(pass: false, threshold: 0.95, reason: :below_threshold)
+      Legion::Settings.with_overlay(extensions: { factory: { satisfaction_threshold: 0.95 } }) do
+        expect(gate).to include(pass: false, threshold: 0.95, reason: :below_threshold)
+      end
     end
 
     it 'uses the configured weights only for observed dimensions' do
-      config = Legion::Extensions::Factory.settings.merge(score_weights: { completeness: 1, correctness: 2, quality: 1, security: 100 })
-      allow(Legion::Extensions::Factory).to receive(:settings).and_return(config)
-      expect(gate).to include(pass: true, aggregate: 0.875)
+      weights = { completeness: 1, correctness: 2, quality: 1, security: 100 }
+      Legion::Settings.with_overlay(extensions: { factory: { score_weights: weights } }) do
+        expect(gate).to include(pass: true, aggregate: 0.875)
+      end
     end
 
     it 'does not allow a score or verdict without checks to authorize delivery' do

@@ -18,7 +18,7 @@ RSpec.describe Legion::Extensions::Factory::Helpers::CheckoutDelivery do
     current = current_branch
     exists = branch_exists
     Module.new do
-      define_singleton_method(:execute) do |command:, cwd:|
+      define_singleton_method(:execute) do |command:, cwd:, **|
         command_log << command
         result = observation.call(command: command, cwd: cwd, head: 'a' * 40, branch: current)
         next result if result

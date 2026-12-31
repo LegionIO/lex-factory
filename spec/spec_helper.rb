@@ -7,6 +7,7 @@ require 'legion/logging'
 
 ENV['LEGION_DNS_BOOTSTRAP'] = 'false'
 Legion::Logging.setup(level: 'fatal', async: false)
+require 'legion/extensions/exec'
 require 'legion/extensions/factory'
 
 FileUtils.mkdir_p('tmp')
@@ -35,7 +36,7 @@ RSpec.shared_context 'local codegen artifacts' do
   let(:codegen) do
     directory = tmp_dir
     Module.new do
-      define_singleton_method(:generate) do |gap:|
+      define_singleton_method(:generate) do |gap:, **|
         id = "gen_#{gap[:id]}"
         path = File.join(directory, "#{id}.rb")
         File.write(path, "raise 'Factory must never execute generated code'\n")
@@ -82,17 +83,22 @@ RSpec.shared_context 'issue checkout fixtures' do
         end
       end
     RUBY
-    root = checkout_root_dir
-    allow(Legion::Extensions::Factory).to receive(:settings).and_wrap_original do |original, **args|
-      original.call(**args).merge(checkout_root: root)
-    end
+  end
+
+  around do |example|
+    Legion::Settings.with_overlay(extensions: { factory: { checkout_root: checkout_root_dir } }) { example.run }
+  end
+  before do
+    # These source-only fixtures intentionally model optional Exec absence.
+    hide_const('Legion::Extensions::Exec::Runners::Shell')
+    hide_const('Legion::Extensions::Exec::Runners::Git')
   end
 
   after { FileUtils.remove_entry(checkout_root_dir) }
 end
 
 RSpec.shared_context 'native checkout observations' do
-  def checkout_observation(command:, cwd:, head:, branch:, sources: {})
+  def checkout_observation(command:, cwd:, head:, branch:, sources: {}, **)
     args = Shellwords.split(command).drop(1)
     value = case args
             when %w[rev-parse --show-toplevel] then File.realpath(cwd)

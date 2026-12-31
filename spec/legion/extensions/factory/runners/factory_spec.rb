@@ -12,12 +12,27 @@ RSpec.describe Legion::Extensions::Factory::Runners::Factory do
 
   after { FileUtils.remove_entry(tmp_dir) }
 
-  it 'keeps the two file-based operations local and private implementation out of registration' do
+  it 'keeps exactly two local operations and helper implementation outside runner registration' do
     expect(described_class.public_instance_methods(false)).to contain_exactly(:run_pipeline, :pipeline_status)
     expect(described_class.skip_routes).to contain_exactly(:run_pipeline, :pipeline_status)
     expect(described_class.methods(false)).not_to include(:skip_routes, :with_pipeline)
     expect(Legion::Extensions::Factory.remote_invocable?).to be(false)
     expect(Legion::Extensions::Factory.mcp_tools?).to be(false)
+  end
+
+  it 'uses native definitions without exposing helper work as runner operations' do
+    expect(described_class.definitions.keys).to contain_exactly(:run_pipeline, :pipeline_status)
+    owners = [described_class, Legion::Extensions::Factory::PipelineRunner,
+              Legion::Extensions::Factory::Helpers::SpecParser, Legion::Extensions::Factory::Helpers::SpecWriter,
+              Legion::Extensions::Factory::Helpers::QualityGate, Legion::Extensions::Factory::Helpers::CheckoutDelivery]
+    owners.each do |owner|
+      expect(owner.private_instance_methods(false) - [:initialize]).to be_empty
+      expect(owner.protected_instance_methods(false)).to be_empty
+      owner.public_instance_methods(false).each do |name|
+        parameters = owner.instance_method(name).parameters
+        expect(parameters.any? { |kind, _| kind == :keyrest }).to be(true) if parameters.any? { |kind, _| %i[key keyreq].include?(kind) }
+      end
+    end
   end
 
   describe '.run_pipeline' do

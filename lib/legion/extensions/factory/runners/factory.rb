@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/factory/pipeline_runner'
+require 'legion/extensions/factory/helpers/spec_writer'
 require 'legion/extensions/factory/helpers/local_routes'
 
 module Legion
@@ -11,6 +12,7 @@ module Legion
           include Legion::Logging::Helper
 
           extend self
+
           extend Legion::Extensions::Factory::Helpers::LocalRoutes
 
           # Standalone callers do not load the host's definition DSL.
@@ -49,42 +51,29 @@ module Legion
           end
 
           def run_pipeline(spec_path: nil, output_dir: nil, task_id: nil, work_item: nil, publication: nil, **, &review)
-            inputs = resolve_inputs(spec_path: spec_path, output_dir: output_dir, work_item: work_item)
+            inputs = Legion::Extensions::Factory::Helpers::SpecWriter.resolve_inputs(
+              spec_path: spec_path, output_dir: output_dir, work_item: work_item
+            )
             spec_path = inputs[:spec_path]
             output_dir = inputs[:output_dir]
             return { success: false, error: 'spec file not found' } unless spec_path.is_a?(String) && ::File.file?(spec_path)
 
-            result = with_pipeline(spec_path: spec_path, output_dir: output_dir, operation: :run_pipeline) do |runner|
-              runner.run(task_id: task_id, work_item: work_item, publication: publication, &review)
-            end
+            runner = Legion::Extensions::Factory::PipelineRunner.new(spec_path: spec_path, output_dir: output_dir)
+            result = runner.run(task_id: task_id, work_item: work_item, publication: publication, &review)
             # A retained generation failure is not a second observation.
             gate = result[:gate_result]
             reused = gate && gate[:reason] == :generation_failed && gate.dig(:evidence, :generation_failures).zero?
             task_id && (result[:status] == :unassessed || reused) ? result.merge(status: 'task.skipped') : result
+          rescue IOError, SystemCallError => e
+            handle_exception(e, level: :error, operation: :run_pipeline)
+            { success: false, error: e.message }
           end
 
           def pipeline_status(output_dir:, **)
-            with_pipeline(spec_path: '', output_dir: output_dir, operation: :pipeline_status) { |runner| { success: true, **runner.status } }
-          end
-
-          private
-
-          def resolve_inputs(spec_path:, output_dir:, work_item:)
-            return { spec_path: spec_path, output_dir: output_dir } if spec_path.is_a?(String) && !spec_path.strip.empty?
-            return { spec_path: spec_path, output_dir: output_dir } unless work_item.is_a?(Hash)
-
-            base = output_dir || ::File.join(Legion::Extensions::Factory.settings[:output_dir],
-                                             work_item[:work_item_id].to_s)
-            spec_path = Legion::Extensions::Factory::Helpers::SpecWriter.write_for_work_item(
-              work_item: work_item, output_dir: base
-            )
-            { spec_path: spec_path, output_dir: base }
-          end
-
-          def with_pipeline(spec_path:, output_dir:, operation:)
-            yield Legion::Extensions::Factory::PipelineRunner.new(spec_path: spec_path, output_dir: output_dir)
+            runner = Legion::Extensions::Factory::PipelineRunner.new(spec_path: '', output_dir: output_dir)
+            { success: true, **runner.status }
           rescue IOError, SystemCallError => e
-            handle_exception(e, level: :error, operation: operation)
+            handle_exception(e, level: :error, operation: :pipeline_status)
             { success: false, error: e.message }
           end
         end

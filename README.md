@@ -133,6 +133,14 @@ extensions:
       security: 0.10
 ```
 
+## Operations and diagnostics
+
+The callable runner surface remains `run_pipeline` and `pipeline_status`, both local for file-based work. The existing explicit internal pipeline subscription retains its policy; helper visibility does not create runner, HTTP, MCP or fleet operations. Library helper methods are public local implementations. Existing positional helper/callback contracts and Ruby constructor semantics are retained; keyword APIs accept additional context.
+
+At info level, Factory reports pipeline starts/completion and local material creation. Warnings identify held/rejected work, unknown publication and unavailable identity; actual I/O failures use native structured exception handling. Debug adds stage, checkpoint, generation-attempt and assessment counts so an operator can follow background progress. Specification bodies, generated code and credentials are not added to those logs.
+
+Factory reads its native `extensions.factory` settings through the framework helper. Standalone defaults remain at the same owner. Process-local admission still uses one thread-safe map and no distributed or database claim is implied. Native Exec is a separately selected capability; this package does not replace published inputs or invent a Data/queue handoff.
+
 ## License
 
 MIT

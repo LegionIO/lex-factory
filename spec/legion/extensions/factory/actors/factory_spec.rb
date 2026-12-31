@@ -14,7 +14,7 @@ require 'legion/extensions/factory/runners/factory'
 load File.expand_path('../../../../../lib/legion/extensions/factory/actors/factory.rb', __dir__)
 
 RSpec.describe Legion::Extensions::Factory::Actor::Factory do
-  it 'admits the internal task subscription while the runner stays API-local' do
+  it 'retains the explicit internal subscription policy while its runner stays API-local' do
     expect(described_class.new.remote_invocable?).to be(true)
     expect(Legion::Extensions::Factory.remote_invocable?).to be(false)
   end

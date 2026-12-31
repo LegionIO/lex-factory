@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.19] - 2026-12-31
+
+### Changed
+- Apply the ordered whole-repository standards pass: native lifecycle/debug/refusal logging, public helper implementations, compatible keyword catch-alls and native settings access.
+- Keep exactly two local runner operations, move specification input resolution to its existing helper owner and preserve positional/Ruby protocol contracts.
+- Normalize native response keys without lint suppressions, retain the thread-safe run map as class-owned state and propagate frozen-state programming errors.
+- Use the real published native definition DSL and settings overlays in synthetic tests; retain the existing native byte/evidence, queue and publication contracts.
+
 ## [0.1.18] - 2026-12-31
 
 ### Fixed

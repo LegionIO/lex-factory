@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'legion/logging'
 require 'legion/extensions/factory/settings'
 
 module Legion
@@ -7,10 +8,13 @@ module Legion
     module Factory
       module Helpers
         module QualityGate
-          module_function
+          extend Legion::Logging::Helper
+          extend Legion::Settings::Helper
+
+          extend self
 
           def score(completeness:, correctness:, quality:, security:,
-                    threshold: Legion::Extensions::Factory.settings[:satisfaction_threshold], **)
+                    threshold: settings[:satisfaction_threshold], **)
             scores = {
               completeness: clamp(completeness),
               correctness:  clamp(correctness),
@@ -24,7 +28,7 @@ module Legion
           # Accept the trusted local Validator result, never model text or runner kwargs.
           # Unobserved dimensions stay nil and carry no weight.
           def measure(tasks_completed:, tasks_total:, review_result: nil, tasks_failed: 0,
-                      threshold: Legion::Extensions::Factory.settings[:satisfaction_threshold], **)
+                      threshold: settings[:satisfaction_threshold], **)
             review = review_result.is_a?(Hash) ? review_result : {}
             observed = review[:checks].is_a?(Hash) ? review[:checks] : {}
             checks = eligible_checks(review: review, checks: observed)
@@ -38,12 +42,13 @@ module Legion
             result = weighted_score(scores: scores, threshold: threshold)
             status, reason = assessment(result: result, checks: checks, review: review, tasks_failed: tasks_failed, complete: tasks_completed == tasks_total)
             result[:aggregate] = nil if status == :unassessed
+            log.debug { "operation=factory_measure status=#{status} reason=#{reason} tasks_completed=#{tasks_completed} tasks_total=#{tasks_total}" }
             counts = { tasks_completed: tasks_completed, tasks_failed: tasks_failed, tasks_total: tasks_total }
             result.merge(pass: status == :passed, status: status, reason: reason, measured_dimensions: scores.compact.keys,
                          evidence: counts.merge(check_counts(observed)))
           end
 
-          def eligible_checks(review:, checks:)
+          def eligible_checks(review:, checks:, **)
             return checks unless review[:status] == :passed
 
             records = [review, *checks.values]
@@ -71,8 +76,8 @@ module Legion
             counts
           end
 
-          def weighted_score(scores:, threshold:)
-            weights = Legion::Extensions::Factory.settings[:score_weights].slice(*scores.compact.keys).transform_values(&:rationalize)
+          def weighted_score(scores:, threshold:, **)
+            weights = settings[:score_weights].slice(*scores.compact.keys).transform_values(&:rationalize)
             total = weights.values.sum
             aggregate = weights.sum { |dimension, weight| scores.fetch(dimension).rationalize * weight }.fdiv(total) if total.positive?
 
@@ -89,7 +94,7 @@ module Legion
             }
           end
 
-          def assessment(result:, checks:, review:, tasks_failed:, complete:)
+          def assessment(result:, checks:, review:, tasks_failed:, complete:, **)
             scores = result[:scores]
             return %i[unassessed no_tasks] if scores[:completeness].nil?
             return %i[failed generation_failed] if tasks_failed.positive?
@@ -106,7 +111,7 @@ module Legion
             [:passed, nil]
           end
 
-          def checks_measured?(checks:, scores:)
+          def checks_measured?(checks:, scores:, **)
             return false if scores[:correctness].nil? || scores[:quality].nil?
 
             !checks.key?(:security) || !scores[:security].nil?
@@ -173,9 +178,6 @@ module Legion
 
             value.to_f.clamp(0.0, 1.0)
           end
-
-          private_class_method :weighted_score, :eligible_checks, :check_counts, :assessment, :checks_measured?, :checks_passed?, :failed_check?,
-                               :completion_ratio, :pass_rate, :lint_quality, :security_score, :clamp
         end
       end
     end

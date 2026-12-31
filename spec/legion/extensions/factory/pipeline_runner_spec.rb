@@ -118,17 +118,15 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
     stub_const('Legion::Extensions::Codegen', Module.new)
     stub_const('Legion::Extensions::Codegen::Runners', Module.new)
     stub_const('Legion::Extensions::Codegen::Runners::FromGap', from_gap)
-    allow(Legion::Extensions::Factory).to receive(:settings).and_return(
-      codegen_chat: { max_tokens: 123, provider: 'vllm', bogus: 1 }
-    )
-
-    expect(runner.send(:codegen_chat_options)).to eq(max_tokens: 123, provider: 'vllm')
+    Legion::Settings.with_overlay(extensions: { factory: { codegen_chat: { max_tokens: 123, provider: 'vllm', bogus: 1 } } }) do
+      expect(runner.codegen_chat_options).to eq(max_tokens: 123, provider: 'vllm')
+    end
   end
 
   it 'passes no codegen chat options when the host configures none' do
-    allow(Legion::Extensions::Factory).to receive(:settings).and_return({})
-
-    expect(runner.send(:codegen_chat_options)).to eq({})
+    Legion::Settings.with_overlay(extensions: { factory: { codegen_chat: {} } }) do
+      expect(runner.codegen_chat_options).to eq({})
+    end
   end
 
   it 'preserves the target path in a generated artifact' do
@@ -154,11 +152,11 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
     )
     codegen = Module.new
     gaps = []
-    codegen.define_singleton_method(:generate) { |gap:| gap }
+    codegen.define_singleton_method(:generate) { |gap:, **| gap }
     stub_const('Legion::Extensions::Codegen', Module.new)
     stub_const('Legion::Extensions::Codegen::Runners', Module.new)
     stub_const('Legion::Extensions::Codegen::Runners::FromGap', codegen)
-    allow(codegen).to receive(:generate) do |gap:|
+    allow(codegen).to receive(:generate) do |gap:, **|
       gaps << gap
       { success: false, reason: :llm_unavailable }
     end
@@ -385,8 +383,10 @@ RSpec.describe Legion::Extensions::Factory::PipelineRunner do
     end
 
     it 'propagates programming errors' do
-      allow(codegen).to receive(:generate).and_raise(NoMethodError)
-      expect { runner.run }.to raise_error(NoMethodError)
+      [NoMethodError, FrozenError, ArgumentError].each do |error|
+        allow(codegen).to receive(:generate).and_raise(error)
+        expect { runner.run }.to raise_error(error)
+      end
     end
 
     it 'requires actual nonempty output, even on reported success' do

@@ -25,7 +25,7 @@ RSpec.describe 'Factory issue delivery' do
   let(:codegen) do
     directory = tmp_dir
     Module.new do
-      define_singleton_method(:generate) do |gap:|
+      define_singleton_method(:generate) do |gap:, **|
         path = File.join(directory, "generated-#{gap[:id]}.rb")
         source = gap.fetch(:target_sources).first
         File.write(path, source.fetch(:source).sub('TIMEOUT = 1', 'TIMEOUT = 2'))
@@ -54,7 +54,7 @@ RSpec.describe 'Factory issue delivery' do
     observation = method(:checkout_observation)
     sources = project_sources
     Module.new do
-      define_singleton_method(:execute) do |command:, cwd:|
+      define_singleton_method(:execute) do |command:, cwd:, **|
         command_log << command
         result = observation.call(command: command, cwd: cwd, head: head, branch: branch, sources: sources)
         next result if result
@@ -95,25 +95,24 @@ RSpec.describe 'Factory issue delivery' do
     stub_const('Legion::Extensions::Exec', Module.new)
     stub_const('Legion::Extensions::Exec::Runners', Module.new)
     stub_const('Legion::Extensions::Exec::Runners::Shell', shell)
-    stub_const('Legion::Extensions::Definitions', Module.new do
-      def definition(*, **); end
-    end)
     exec_path = Gem.loaded_specs.fetch('lex-exec').full_gem_path
     load File.join(exec_path, 'lib/legion/extensions/exec/helpers/result_parser.rb')
     load File.join(exec_path, 'lib/legion/extensions/exec/runners/git.rb')
-    allow(Legion::Extensions::Factory).to receive(:settings).and_return(
-      Legion::Extensions::Factory.default_settings.merge(checkout_root: checkout_root)
-    )
+  end
+
+  around do |example|
+    Legion::Settings.with_overlay(extensions: { factory: { checkout_root: checkout_root } }) { example.run }
   end
 
   after { FileUtils.remove_entry(tmp_dir) }
 
   it 'records an unavailable checkout before calling Codegen or Git' do
-    allow(Legion::Extensions::Factory).to receive(:settings).and_return(Legion::Extensions::Factory.default_settings)
     expect(codegen).not_to receive(:generate)
     expect(Legion::Extensions::Exec::Runners::Shell).not_to receive(:execute)
 
-    result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(work_item: work_item, output_dir: tmp_dir)
+    result = Legion::Settings.with_overlay(extensions: { factory: { checkout_root: nil } }) do
+      Legion::Extensions::Factory::Runners::Factory.run_pipeline(work_item: work_item, output_dir: tmp_dir)
+    end
     state = Legion::JSON.load(File.read(File.join(tmp_dir, 'pipeline_state.json')))
 
     expect(result[:success]).to be(false)
@@ -146,10 +145,11 @@ RSpec.describe 'Factory issue delivery' do
   end
 
   it 'retains the requested proposals without reviewing or publishing before an issue probe' do
-    Legion::Extensions::Factory.settings[:proposal_only] = true
-    result = Legion::Extensions::Factory::Runners::Factory.run_pipeline(
-      work_item: work_item, publication: publication, task_id: 'task-42', output_dir: tmp_dir
-    ) { raise 'proposal-only runs may not authorize a delivery' }
+    result = Legion::Settings.with_overlay(extensions: { factory: { proposal_only: true } }) do
+      Legion::Extensions::Factory::Runners::Factory.run_pipeline(
+        work_item: work_item, publication: publication, task_id: 'task-42', output_dir: tmp_dir
+      ) { raise 'proposal-only runs may not authorize a delivery' }
+    end
 
     expect(result[:gate_result]).to include(pass: false, status: :unassessed)
     expect(File.read(File.join(workspace, 'lib/timeout.rb'))).to eq("TIMEOUT = 1\n")
@@ -183,14 +183,14 @@ RSpec.describe 'Factory issue delivery' do
     suite_data = suite
     lint_data = lint
     test_runner = Module.new do
-      define_singleton_method(:verify_project) do |worktree_path:|
+      define_singleton_method(:verify_project) do |worktree_path:, **|
         calls << worktree_path
         { success: true, rspec: { parsed: suite_data }, rubocop: { parsed: lint_data } }
       end
     end
     closure = review
     quality_gate = Module.new do
-      define_singleton_method(:measure) do |verification:, security: nil|
+      define_singleton_method(:measure) do |verification:, security: nil, **|
         verification_seen << [verification, security]
         closure
       end
@@ -209,7 +209,7 @@ RSpec.describe 'Factory issue delivery' do
 
   it 'keeps the supplied API review closure and does not invoke Validator again' do
     test_runner = Module.new do
-      define_singleton_method(:verify_project) { |worktree_path:| { success: true, worktree_path: worktree_path } }
+      define_singleton_method(:verify_project) { |worktree_path:, **| { success: true, worktree_path: worktree_path } }
     end
     allow(test_runner).to receive(:verify_project)
     stub_const('Legion::Extensions::Validator::Helpers::TestRunner', test_runner)
@@ -282,7 +282,7 @@ RSpec.describe 'Factory issue delivery' do
 
   it 'cleans an interrupted selected review but preserves a later edit and its original failure' do
     test_runner = Module.new
-    test_runner.define_singleton_method(:verify_project) do |worktree_path:|
+    test_runner.define_singleton_method(:verify_project) do |worktree_path:, **|
       File.write(File.join(worktree_path, 'lib/timeout.rb'), "USER_EDIT = true\n")
       raise IOError, 'verification interrupted'
     end
@@ -367,7 +367,7 @@ RSpec.describe 'Factory issue delivery' do
 
   it 'holds a prepared checkout changed by review before staging and preserves the conflicting bytes' do
     test_runner = Module.new
-    test_runner.define_singleton_method(:verify_project) do |worktree_path:|
+    test_runner.define_singleton_method(:verify_project) do |worktree_path:, **|
       File.write(File.join(worktree_path, 'lib/timeout.rb'), "USER_EDIT = true\n")
       {}
     end

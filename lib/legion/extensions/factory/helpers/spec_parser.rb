@@ -9,7 +9,7 @@ module Legion
         module SpecParser
           extend Legion::Logging::Helper
 
-          module_function
+          extend self
 
           def parse(file_path:, **)
             return { success: false, error: 'file not found' } unless ::File.file?(file_path)
@@ -18,6 +18,7 @@ module Legion
             title = extract_title(content)
             sections = extract_sections(content)
             code_blocks = extract_code_blocks(content)
+            log.debug { "operation=factory_spec_parse status=parsed bytes=#{content.bytesize} sections=#{sections.size} code_blocks=#{code_blocks.size}" }
 
             {
               success:     true,
@@ -67,8 +68,6 @@ module Legion
             end
             blocks
           end
-
-          private_class_method :extract_title, :extract_sections, :extract_code_blocks
         end
       end
     end

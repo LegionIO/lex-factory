@@ -1,2 +1,6 @@
 inherit_gem:
   rubocop-legion: config/lex.yml
+
+# Keep local helper instance methods public as required by the repository contract.
+Style/ModuleFunction:
+  EnforcedStyle: extend_self
