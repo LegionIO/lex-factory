@@ -25,14 +25,16 @@ module Legion
                          values: %w[generation_failed validation_failed incomplete_tasks below_threshold]
                        },
                        inputs: {
-                         spec_path:  { type: :string, required: false },
-                         output_dir: { type: :string, required: false },
-                         work_item:  { type: :hash, required: false }
+                         spec_path:   { type: :string, required: false },
+                         output_dir:  { type: :string, required: false },
+                         work_item:   { type: :hash, required: false },
+                         publication: { type: :hash, required: false }
                        },
                        outputs: {
                          success: { type: :boolean }, status: { type: %i[symbol string] }, gate_result: { type: :hash },
                          stages_completed: { type: :integer }, output_dir: { type: :string },
-                         error: { type: :string }, last_stage: { type: :symbol }, pull_request: { type: :hash }
+                         error: { type: :string }, last_stage: { type: :symbol }, pull_request: { type: :hash },
+                         delivery: { type: :hash }, cleanup: { type: :hash }
                        }
 
             definition :pipeline_status,
@@ -42,18 +44,18 @@ module Legion
                        outputs: {
                          success: { type: :boolean }, spec_path: { type: :string }, output_dir: { type: :string },
                          current_stage: { type: :symbol }, completed_stages: { type: :array },
-                         gate_result: { type: :hash }, error: { type: :string }
+                         gate_result: { type: :hash }, error: { type: :string }, delivery: { type: :hash }, cleanup: { type: :hash }
                        }
           end
 
-          def run_pipeline(spec_path: nil, output_dir: nil, task_id: nil, work_item: nil, **, &review)
+          def run_pipeline(spec_path: nil, output_dir: nil, task_id: nil, work_item: nil, publication: nil, **, &review)
             inputs = resolve_inputs(spec_path: spec_path, output_dir: output_dir, work_item: work_item)
             spec_path = inputs[:spec_path]
             output_dir = inputs[:output_dir]
             return { success: false, error: 'spec file not found' } unless spec_path.is_a?(String) && ::File.file?(spec_path)
 
             result = with_pipeline(spec_path: spec_path, output_dir: output_dir, operation: :run_pipeline) do |runner|
-              runner.run(task_id: task_id, work_item: work_item, &review)
+              runner.run(task_id: task_id, work_item: work_item, publication: publication, &review)
             end
             # A retained generation failure is not a second observation.
             gate = result[:gate_result]

@@ -1,6 +1,6 @@
 # lex-factory
 
-Factory turns Markdown requirements into generation tasks and reports whether the resulting artifacts passed review. It runs locally and never executes generated Ruby or companion specs.
+Factory turns Markdown requirements into generation tasks and reports whether the resulting artifacts passed review. Generated artifacts remain inert unless the work item explicitly enables host project validation; selected project checks execute through Validator and Exec.
 
 ## Setup
 
@@ -21,7 +21,7 @@ result = factory.run_pipeline(spec_path: 'feature.md', output_dir: 'tmp/factory'
 status = factory.pipeline_status(output_dir: 'tmp/factory')
 ```
 
-`result[:success]` is true only on passing delivery. Finishing all four stages can still yield `:failed` or `:unassessed`. Without a review, generated files are available for inspection and the gate remains unassessed. The status call reports whether reading the saved state succeeded. Its `:gate_result` describes the last delivery.
+`result[:success]` requires a passing gate and, when publication was requested, confirmed delivery. `:gate_result` and `:delivery` report those outcomes separately. Finishing all four stages can still yield `:failed` or `:unassessed`. Without a review, generated files are available for inspection and the gate remains unassessed. The status call reports whether reading the saved state succeeded. Its `:gate_result` describes the last delivery.
 
 When the job engine supplies a `task_id`, an unassessed delivery returns `status: 'task.skipped'` so missing evidence earns no credit or penalty. The standalone call keeps `status: :unassessed`. In both cases `result[:gate_result][:status]` stays `:unassessed`, with the reason preserved. Measured failures remain failures.
 
@@ -66,6 +66,25 @@ An exact tie meets the threshold. The aggregate normally uses four decimal place
 An approval with missing reviewers, outstanding issues or interrupted checks cannot authorize delivery. Confirmed check failures still count when another check did not run. For example, an RSpec error before the first example is a failure even when lint never started.
 
 Use a separate output directory per specification. Factory saves progress in `pipeline_state.json`. New runs can reuse generated artifacts for an unchanged specification. Each delivery needs a fresh review. Older state from releases with simulated completion is ignored.
+
+## Explicit publication and cleanup
+
+A work-item Hash, repository metadata, a passing gate and installed GitHub/Exec do not request publication. Ordinary runs return `delivery: { status: :not_requested }` and leave artifacts local. A trusted caller can explicitly select the existing GitHub destination on the same operation:
+
+```ruby
+factory.run_pipeline(work_item: work_item, output_dir: 'tmp/factory/issue-42',
+                     publication: { provider: :github, remote: 'origin' }) do |artifacts:|
+  review_for.call(artifacts: artifacts)
+end
+```
+
+The remote must be a named, already configured Git remote for the work item's owner/repository. URLs and filesystem destinations are not remote names. Unsupported providers and unavailable/mismatched remotes return a failed delivery without push or PR creation. There is no inferred remote or alternate publication implementation.
+
+Requested publication failures return `success: false, status: :delivery_failed`; an uncertain commit, push or PR response returns `:delivery_unknown`. The passing gate remains available. Saved uncertain effects stay held across restart instead of repeating publication; reconcile the actual effect before resubmitting. A confirmed PR reference is retained on replay. `pipeline_status` exposes delivery and cleanup alongside the last gate.
+
+Automatic local host verification requires the existing work-item `config.validation.enabled: true`; loading Validator alone does not run suites. An explicit review block retains its existing behavior. The current measured review adapter remains the documented Ruby/Validator contract.
+
+Factory records each copied path's prior bytes, mode and digest and its exact write in pipeline state before copying. Rejected or interrupted review restores only unchanged owned writes. A later edit or branch change stays intact and yields `cleanup_conflict` beside the original failure. Old filename-only state cannot authorize cleanup. No file checkout or directory-wide deletion is used for restoration.
 
 ## Resume a failed generation
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.16] - 2026-12-31
+
+### Fixed
+- Require an explicit GitHub publication request and configured remote; report delivery separately from artifact quality and hold uncertain effects across restart.
+- Pass remote and branch separately through the native Git runner and check staging results.
+- Persist owned-write receipts before copying; restore only unchanged Factory writes, preserve later edits and report cleanup conflicts, including interrupted reviews.
+- Run automatic host review only when the work item explicitly enables validation; retain supplied standalone review blocks.
+
 ## [0.1.15] - 2026-12-31
 
 ### Fixed

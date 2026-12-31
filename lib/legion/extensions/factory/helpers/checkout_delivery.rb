@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
+require 'digest'
 require 'shellwords'
+require 'legion/logging'
 
 module Legion
   module Extensions
@@ -11,6 +13,7 @@ module Legion
           # Never clones, creates worktrees, stashes, or forces: a missing, non-repository,
           # or dirty checkout fails the stage instead of being repaired.
           extend self
+          extend Legion::Logging::Helper
 
           def materialize(repo:, branch:, base:, checkout_root: nil, **)
             root = checkout_root || Legion::Extensions::Factory.settings[:checkout_root]
@@ -50,28 +53,91 @@ module Legion
             { success: true, workspace_path: workspace, branch: branch, original_branch: original_branch }
           end
 
-          # Restore a checkout after a review or gate failure: return the copied files
-          # to their recorded state and switch back to the branch the run found.
-          def revert(workspace:, files:, branch:, original_branch: nil, **)
-            return unless ::File.directory?(workspace)
+          # A filename alone never establishes ownership of a later edit.
+          def revert(workspace:, files:, branch:, original_branch: nil, writes: nil, **)
+            return cleanup_conflict(reason: :missing_write_receipt) unless valid_writes?(files: files, writes: writes)
+            return cleanup_conflict(reason: :checkout_missing) unless ::File.directory?(workspace)
+            return cleanup_conflict(reason: :branch_changed) unless current_branch?(workspace: workspace, branch: branch)
 
-            copied = Array(files).uniq
-            paths = copied.map { |file| Shellwords.shellescape(file) }
-            git(workspace, "git checkout -- #{paths.join(' ')}") if paths.any?
-
-            status = git(workspace, 'git status --porcelain')
-            return unless status[:success]
-
-            status[:stdout].to_s.lines.each do |line|
-              path = line[3..].to_s
-              target = ::File.join(workspace, path)
-              ::File.delete(target) if copied.include?(path) && ::File.file?(target)
+            conflicts = writes.filter_map do |write|
+              write[:path] unless restore_write(workspace: workspace, write: write)
             end
+            return cleanup_conflict(reason: :changed_files, paths: conflicts) unless conflicts.empty?
 
-            git(workspace, "git checkout #{Shellwords.shellescape(original_branch)}") if original_branch && original_branch != branch
+            restore_branch(workspace: workspace, branch: branch, original_branch: original_branch)
+          rescue IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: :restore_checkout)
+            cleanup_conflict(reason: :restore_failed)
           end
 
           private
+
+          def valid_writes?(files:, writes:)
+            writes.is_a?(Array) && writes.all?(Hash) && Array(files).all?(String) &&
+              writes.all? { |write| write[:path].is_a?(String) } && Array(files).sort == writes.map { |write| write[:path] }.sort
+          end
+
+          def cleanup_conflict(reason:, paths: [])
+            { success: false, status: :cleanup_conflict, reason: reason, paths: paths }
+          end
+
+          def current_branch?(workspace:, branch:)
+            current = git(workspace, 'git branch --show-current')
+            current[:success] && current[:stdout].to_s.strip == branch
+          end
+
+          def restore_branch(workspace:, branch:, original_branch:)
+            status = git(workspace, 'git status --porcelain')
+            return cleanup_conflict(reason: :checkout_dirty) unless status[:success] && clean?(status[:stdout])
+            return cleanup_conflict(reason: :branch_changed) unless current_branch?(workspace: workspace, branch: branch)
+
+            if original_branch && !original_branch.empty? && original_branch != branch
+              restored = git(workspace, "git checkout #{Shellwords.shellescape(original_branch)}")
+              return cleanup_conflict(reason: :branch_restore_failed) unless restored[:success]
+            end
+            { success: true, status: :restored }
+          end
+
+          def restore_target(workspace:, relative:)
+            return unless relative.is_a?(String) && relative.match?(%r{\A(?:[\w.-]+/)*[\w.-]+\.rb\z}) &&
+                          !relative.split('/').intersect?(%w[. ..])
+
+            target = ::File.join(workspace, relative)
+            parent = ::File.realpath(::File.dirname(target))
+            root = ::File.realpath(workspace)
+            target if parent == root || parent.start_with?("#{root}/")
+          end
+
+          def restore_write(workspace:, write:)
+            target = restore_target(workspace: workspace, relative: write[:path])
+            return false unless target
+            return false if ::File.symlink?(target)
+            return !write[:existed] unless ::File.exist?(target)
+            return false unless ::File.file?(target)
+            return restore_existing(target: target, write: write) if write[:existed]
+            return false unless unchanged_write?(target: target, write: write)
+
+            ::File.delete(target)
+            true
+          end
+
+          def restore_existing(target:, write:)
+            return false unless write[:before].is_a?(String) && write[:before_mode].is_a?(Integer)
+
+            before = write[:before].unpack1('m')
+            return false unless ::Digest::SHA256.hexdigest(before) == write[:before_sha256]
+            return true if ::File.binread(target) == before && (::File.stat(target).mode & 0o7777) == write[:before_mode]
+            return false unless unchanged_write?(target: target, write: write)
+
+            ::File.binwrite(target, before)
+            ::File.chmod(write[:before_mode], target)
+            true
+          end
+
+          def unchanged_write?(target:, write:)
+            ::Digest::SHA256.file(target).hexdigest == write[:written_sha256] &&
+              (::File.stat(target).mode & 0o7777) == write[:written_mode]
+          end
 
           def ensure_branch(workspace:, branch:, base:, branches:)
             return { success: true } if branches.include?("* #{branch}")

@@ -33,7 +33,7 @@ module Legion
           @context     = default_context
         end
 
-        def run(task_id: nil, work_item: nil, **, &)
+        def run(task_id: nil, work_item: nil, publication: nil, **, &)
           ::FileUtils.mkdir_p(@output_dir)
           directory = ::File.realpath(@output_dir)
           # Never queue a second run behind a generator or review in this process.
@@ -43,7 +43,12 @@ module Legion
           @context = load_state
           @task_id = task_id
           @work_item = work_item
-          @prepared_workspace = nil
+          @publication = publication.is_a?(Hash) ? publication.slice(:provider, :remote).merge(provider: publication[:provider].to_s) : publication
+          @prepared_workspace = @context[:prepared_workspace]
+          @cleanup = nil
+          held = resume_hold
+          return held if held
+
           @generation_attempts = 0
           @generation_failures = 0
           prepare_run
@@ -58,18 +63,14 @@ module Legion
             save_state
           end
 
-          gate = @context.dig(:deliver, :gate_result)
-          {
-            success:          gate[:pass],
-            status:           gate[:status],
-            gate_result:      gate,
-            stages_completed: @context[:completed_stages].size,
-            output_dir:       @output_dir,
-            pull_request:     @context[:pull_request]
-          }
+          run_result
         rescue IOError, SystemCallError, Timeout::Error => e
           handle_exception(e, level: :error, operation: :run_pipeline, stage: @context[:current_stage])
-          { success: false, error: e.message, last_stage: @context[:current_stage] }
+          cleanup = cleanup_prepared_workspace if @prepared_workspace && @context.dig(:publication_result, :status).to_s != 'unknown'
+          delivery = @context[:publication_result]
+          { success: false, status: delivery&.dig(:status).to_s == 'unknown' ? :delivery_unknown : :failed,
+            error: e.message, last_stage: @context[:current_stage], cleanup: cleanup,
+            delivery: delivery, gate_result: @context.dig(:deliver, :gate_result), pull_request: @context[:pull_request] }
         ensure
           ACTIVE_OUTPUTS.delete_pair(directory, token) if token
         end
@@ -81,11 +82,44 @@ module Legion
             output_dir:       @output_dir,
             current_stage:    state[:current_stage],
             completed_stages: state[:completed_stages],
-            gate_result:      state.dig(:deliver, :gate_result)
+            gate_result:      state.dig(:deliver, :gate_result),
+            delivery:         state.dig(:deliver, :delivery) || state[:publication_result],
+            cleanup:          state[:cleanup]
           }
         end
 
         private
+
+        def resume_hold
+          if @context.dig(:publication_result, :status).to_s == 'unknown'
+            return { success: false, status: :delivery_unknown, delivery: @context[:publication_result],
+                     gate_result: @context.dig(:deliver, :gate_result), output_dir: @output_dir }
+          end
+          return unless @prepared_workspace
+
+          cleanup = cleanup_prepared_workspace
+          { success: false, status: :cleanup_conflict, cleanup: cleanup } unless cleanup[:success]
+        end
+
+        def run_result
+          gate = @context.dig(:deliver, :gate_result)
+          delivery = @context.dig(:deliver, :delivery)
+          delivery_failed = %w[failed unknown].include?(delivery[:status].to_s)
+          {
+            success:          gate[:pass] && !delivery_failed && @cleanup&.dig(:success) != false,
+            status:           if @cleanup&.dig(:success) == false
+                                :cleanup_conflict
+                              else
+                                (delivery_failed ? :"delivery_#{delivery[:status]}" : gate[:status])
+                              end,
+            delivery:         delivery,
+            cleanup:          @cleanup,
+            gate_result:      gate,
+            stages_completed: @context[:completed_stages].size,
+            output_dir:       @output_dir,
+            pull_request:     @context[:pull_request]
+          }
+        end
 
         def busy
           gate = Legion::Extensions::Factory::Helpers::QualityGate.measure(tasks_completed: 0, tasks_total: 0, threshold: @threshold)
@@ -214,12 +248,20 @@ module Legion
           total = ctx[:define][:tasks].size
           current = artifacts.select { |artifact| current_artifact?(artifact) }
           # A host requiring an issue-specific probe must inspect proposals before any checkout or PR.
-          review_proc = review_block || host_review_proc unless Legion::Extensions::Factory.settings[:proposal_only] == true
+          review_proc = review_block || (host_review_proc if @work_item&.dig(:config, :validation, :enabled) == true) unless
+            Legion::Extensions::Factory.settings[:proposal_only] == true
           review, current = review_artifacts(current: current, total: total, review: review_proc)
           changed = artifacts.size - current.size
           gate = delivery_gate(development: development, current: current, total: total, changed: changed, review: review)
-          cleanup_prepared_workspace unless gate[:status] == :passed
-          delivery = create_pull_request(ctx: ctx, gate: gate, artifacts: current) if gate[:status] == :passed
+          ctx[:deliver] = { gate_result: gate }
+          save_state
+          delivery = publication_request
+          if gate[:status] == :passed && delivery[:status] == :requested
+            delivery = create_pull_request(ctx: ctx, gate: gate, artifacts: current)
+          elsif delivery[:status] == :requested
+            delivery = { status: :blocked, reason: :gate_not_passed }
+          end
+          cleanup_prepared_workspace if @prepared_workspace && ctx.dig(:publication_result, :status).to_s != 'unknown'
           ctx[:pull_request] = delivery if delivery&.dig(:number)
           ctx[:deliver] = {
             gate_result: gate,
@@ -252,10 +294,28 @@ module Legion
           gate
         end
 
+        def publication_request
+          return { status: :not_requested } if @publication.nil? || @publication == false
+          return { status: :failed, reason: :unsupported_publication } unless @publication.is_a?(Hash) && @publication[:provider].to_s == 'github'
+          return { status: :failed, reason: :remote_required } unless @publication[:remote].is_a?(String) &&
+                                                                      @publication[:remote].match?(/\A[\w.-]+\z/)
+
+          { status: :requested }
+        end
+
         def create_pull_request(ctx:, gate:, artifacts:)
+          request = publication_request
+          return request unless request[:status] == :requested
+
+          return { status: :failed, reason: :publication_changed } if ctx[:publication] && ctx[:publication] != @publication
+
           existing = ctx[:pull_request]
           return existing if existing.is_a?(Hash) && existing[:number]
 
+          prior = ctx[:publication_result]
+          return prior if prior.is_a?(Hash) && %w[unknown created].include?(prior[:status].to_s)
+
+          ctx[:publication] = @publication
           details = prepare_delivery(ctx: ctx, artifacts: artifacts)
           return details unless details[:status] == :ready
 
@@ -263,20 +323,25 @@ module Legion
             owner: details[:owner], repo: details[:repo], base: details[:base], head: details[:branch],
             title: "factory: #{details[:title]}", body: "Factory gate: #{gate[:status]}", draft: true
           )
-          pull_request_reference(response: response, details: details)
+          ctx[:publication_result] = pull_request_reference(response: response, details: details)
+          ctx[:pull_request] = ctx[:publication_result] if ctx[:publication_result][:number]
+          save_state
+          ctx[:publication_result]
         rescue IOError, SystemCallError, RuntimeError => e
           handle_exception(e, level: :error, operation: :create_pull_request)
-          { status: :failed, reason: :delivery_error, error: e.message }
+          { status: ctx.dig(:publication_result, :status)&.to_sym == :unknown ? :unknown : :failed, reason: :delivery_error, error: e.message }
         end
 
         def prepare_delivery(ctx:, artifacts:)
-          return { status: :skipped, reason: :no_work_item } unless ctx[:work_item].is_a?(Hash)
-          return { status: :skipped, reason: :delivery_unavailable } unless delivery_available?
+          request = publication_request
+          return request unless request[:status] == :requested
+          return { status: :failed, reason: :no_work_item } unless ctx[:work_item].is_a?(Hash)
+          return { status: :failed, reason: :delivery_unavailable } unless delivery_available?
 
           work_item = ctx[:work_item]
           owner = work_item.dig(:repo, :owner).to_s
           repo = work_item.dig(:repo, :name).to_s
-          return { status: :skipped, reason: :repo_missing } if owner.empty? || repo.empty?
+          return { status: :failed, reason: :repo_missing } if owner.empty? || repo.empty?
 
           branch = "factory/#{work_item[:work_item_id]}"
           base = work_item.dig(:repo, :default_branch).to_s
@@ -285,7 +350,10 @@ module Legion
                          Legion::Extensions::Factory::Helpers::CheckoutDelivery.materialize(repo: repo, branch: branch, base: base)
           return materialization_failure(materialized) unless materialized[:success]
 
+          remember_workspace(prepared: materialized)
           workspace = materialized[:workspace_path]
+          return { status: :failed, reason: :remote_unavailable } unless configured_remote?(workspace: workspace, owner: owner, repo: repo)
+
           files = copy_artifacts(artifacts: artifacts, workspace: workspace)
           return { status: :failed, reason: :no_artifacts } if files.empty?
 
@@ -293,21 +361,49 @@ module Legion
           target_error = verify_target_artifacts(artifacts: artifacts, files: files, workspace: workspace, git: git)
           return { status: :failed, reason: target_error } if target_error
 
-          git.add(path: workspace, files: files)
-
-          committed = git.commit(path: workspace, message: "factory: #{work_item[:title]}")
-          unless committed[:success] || committed[:stderr].to_s.include?('nothing to commit')
-            return { status: :failed, reason: :commit_failed, error: git_error(committed) }
-          end
-
-          status = git.status(path: workspace)
-          status_clean = status[:success] && status[:stdout].to_s.strip.empty?
-          return { status: :failed, reason: :commit_verification_failed, error: git_error(status) } unless status_clean
-
-          pushed = git.push(path: workspace, branch: branch)
-          return { status: :failed, reason: :push_failed, error: git_error(pushed) } unless pushed[:success]
+          result = commit_and_push(ctx: ctx, workspace: workspace, files: files, branch: branch)
+          return result if result
 
           { status: :ready, owner: owner, repo: repo, base: base, branch: branch, title: work_item[:title] }
+        end
+
+        def configured_remote?(workspace:, owner:, repo:)
+          remote = Legion::Extensions::Exec::Runners::Shell.execute(
+            command: "git remote get-url --push --all #{Shellwords.shellescape(@publication[:remote])}", cwd: workspace
+          )
+          expected = %r{[:/]#{Regexp.escape(owner)}/#{Regexp.escape(repo)}(?:\.git)?\z}i
+          destinations = remote[:stdout].to_s.lines.map(&:strip).reject(&:empty?)
+          remote[:success] && !destinations.empty? && destinations.all? { |destination| destination.match?(expected) }
+        end
+
+        def commit_and_push(ctx:, workspace:, files:, branch:)
+          git = Legion::Extensions::Exec::Runners::Git
+          added = git.add(path: workspace, files: files)
+          return { status: :failed, reason: :stage_failed, error: git_error(added) } unless added[:success]
+
+          ctx[:publication_result] = { status: :unknown, reason: :commit_in_progress }
+          save_state
+          committed = git.commit(path: workspace, message: "factory: #{ctx[:work_item][:title]}")
+          unless committed[:success] || committed[:stderr].to_s.include?('nothing to commit')
+            return { status: :unknown, reason: :commit_failed, error: git_error(committed) }
+          end
+
+          @prepared_workspace = nil
+          ctx.delete(:prepared_workspace)
+          save_state
+          status = git.status(path: workspace)
+          status_clean = status[:success] && status[:stdout].to_s.strip.empty?
+          return { status: :unknown, reason: :commit_verification_failed, error: git_error(status) } unless status_clean
+
+          ctx[:publication_result] = { status: :unknown, reason: :push_in_progress }
+          save_state
+          pushed = git.push(path: workspace, remote: @publication[:remote], branch: branch)
+          return { status: :unknown, reason: :push_failed, error: git_error(pushed) } unless pushed[:success]
+
+          ctx[:publication_result] = { status: :unknown, reason: :pull_request_in_progress }
+          save_state
+
+          nil
         end
 
         def prepared_workspace_for(branch:)
@@ -352,11 +448,11 @@ module Legion
           prepared = Legion::Extensions::Factory::Helpers::CheckoutDelivery.materialize(repo: repo, branch: branch, base: base)
           raise IOError, prepared[:error] unless prepared[:success]
 
+          remember_workspace(prepared: prepared)
           workspace = prepared[:workspace_path]
           files = copy_artifacts(artifacts: artifacts, workspace: workspace)
           raise IOError, 'no deliverable artifacts remain for review' if files.empty?
 
-          @prepared_workspace = prepared.merge(files: files)
           verification = Legion::Extensions::Validator::Helpers::TestRunner.verify_project(worktree_path: workspace)
           security = host_security_scan(work_item: work_item, workspace: workspace, files: files)
           Legion::Extensions::Validator::Helpers::QualityGate.measure(verification: verification, security: security)
@@ -370,22 +466,39 @@ module Legion
           )
         end
 
+        def remember_workspace(prepared:)
+          return if @prepared_workspace
+
+          @prepared_workspace = prepared.merge(files: [], writes: [])
+          @context[:prepared_workspace] = @prepared_workspace
+          save_state
+        end
+
         def cleanup_prepared_workspace
           prepared = @prepared_workspace
           return unless prepared
 
-          @prepared_workspace = nil
-          Legion::Extensions::Factory::Helpers::CheckoutDelivery.revert(
-            workspace: prepared[:workspace_path], files: prepared[:files],
+          @cleanup = Legion::Extensions::Factory::Helpers::CheckoutDelivery.revert(
+            workspace: prepared[:workspace_path], files: prepared[:files], writes: prepared[:writes],
             branch: prepared[:branch], original_branch: prepared[:original_branch]
           )
+          @context[:cleanup] = @cleanup
+          if @cleanup[:success]
+            @prepared_workspace = nil
+            @context.delete(:prepared_workspace)
+          end
+          save_state
+          @cleanup
+        rescue IOError, SystemCallError => e
+          handle_exception(e, level: :warn, operation: :cleanup_checkpoint)
+          @cleanup = { success: false, status: :cleanup_conflict, reason: :checkpoint_unavailable }
         end
 
         def pull_request_reference(response:, details:)
           body = response.is_a?(Hash) ? (response[:result] || response) : {}
           # GitHub HTTP responses use string keys; they are not Legion::JSON payloads.
           number = body['number'] || body[:number] # rubocop:disable Legion/Framework/ApiStringKeys
-          return { status: :failed, reason: :pull_request_failed } unless number
+          return { status: :unknown, reason: :pull_request_unconfirmed } unless number
 
           {
             status: :created, number: number,
@@ -407,13 +520,46 @@ module Legion
             path = artifact[:file_path]
             relative = artifact[:target_path] || ::File.basename(path.to_s)
             next unless artifact_file?(path) && relative.is_a?(String) &&
-                        relative.match?(%r{\A(?:[\w.-]+/)*[\w.-]+\.rb\z})
+                        relative.match?(%r{\A(?:[\w.-]+/)*[\w.-]+\.rb\z}) && !relative.split('/').intersect?(%w[. ..])
 
             target = ::File.join(workspace, relative)
             ::FileUtils.mkdir_p(::File.dirname(target))
-            ::FileUtils.cp(path, target)
+            parent = ::File.realpath(::File.dirname(target))
+            root = ::File.realpath(workspace)
+            raise IOError, 'target leaves workspace' unless parent == root || parent.start_with?("#{root}/")
+
+            copy_artifact(source: path, target: target, relative: relative)
             relative
           end.uniq
+        end
+
+        def copy_artifact(source:, target:, relative:)
+          raise IOError, 'target is a symlink' if ::File.symlink?(target)
+
+          writes = @prepared_workspace && @prepared_workspace[:writes]
+          existing = writes&.find { |write| write[:path] == relative }
+          if existing
+            raise IOError, 'copied target changed' unless ::File.file?(target) &&
+                                                          ::Digest::SHA256.file(target).hexdigest == existing[:written_sha256] &&
+                                                          (::File.stat(target).mode & 0o7777) == existing[:written_mode]
+
+            return
+          end
+          before = ::File.binread(target) if ::File.file?(target)
+          write = {
+            path: relative, existed: !before.nil?, before: before && [before].pack('m0'),
+            before_sha256: before && ::Digest::SHA256.hexdigest(before),
+            before_mode: before && (::File.stat(target).mode & 0o7777),
+            written_sha256: ::Digest::SHA256.file(source).hexdigest
+          }
+          if writes
+            writes << write
+            @prepared_workspace[:files] << relative
+            save_state
+          end
+          ::FileUtils.cp(source, target)
+          write[:written_mode] = ::File.stat(target).mode & 0o7777
+          save_state if writes
         end
 
         def verify_target_artifacts(artifacts:, files:, workspace:, git:)
@@ -664,6 +810,7 @@ module Legion
             gate[:reason] = gate[:reason]&.to_sym
             gate[:measured_dimensions] = gate[:measured_dimensions].map(&:to_sym)
           end
+          restore_delivery_receipts(data: data)
           if (pull_request = data[:pull_request]).is_a?(Hash)
             data[:pull_request] = pull_request.transform_keys(&:to_sym)
             data[:pull_request][:status] = data[:pull_request][:status].to_sym if data[:pull_request][:status]
@@ -672,6 +819,13 @@ module Legion
         rescue Legion::JSON::ParseError => e
           handle_exception(e, level: :warn, operation: :load_state)
           default_context
+        end
+
+        def restore_delivery_receipts(data:)
+          [data.dig(:deliver, :delivery), data[:publication_result], data[:cleanup]].grep(Hash).each do |receipt|
+            receipt[:status] = receipt[:status].to_sym if receipt[:status]
+            receipt[:reason] = receipt[:reason].to_sym if receipt[:reason]
+          end
         end
 
         def default_context

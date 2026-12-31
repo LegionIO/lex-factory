@@ -29,6 +29,9 @@ RSpec.describe Legion::Extensions::Factory::Helpers::CheckoutDelivery do
           current = branch_name
           exists = true
           { success: true, stdout: '' }
+        when 'git checkout main'
+          current = 'main'
+          { success: true, stdout: '' }
         when "git checkout #{branch_name}"
           current = branch_name
           { success: true, stdout: '' }
@@ -127,5 +130,37 @@ RSpec.describe Legion::Extensions::Factory::Helpers::CheckoutDelivery do
     result = described_class.materialize(repo: 'lex-exec', branch: branch, base: 'main', checkout_root: root)
 
     expect(result).to include(success: false, reason: :branch_verification_failed)
+  end
+
+  it 'restores unchanged owned bytes and modes and removes only owned new files' do
+    prepared = described_class.materialize(repo: 'lex-exec', branch: branch, base: 'main', checkout_root: root)
+    FileUtils.mkdir_p(File.join(workspace, 'lib'))
+    original = File.join(workspace, 'lib/original.rb')
+    File.write(original, "ORIGINAL = true\n")
+    File.chmod(0o640, original)
+    candidate = File.join(root, 'candidate.rb')
+    File.write(candidate, "CANDIDATE = true\n")
+    runner = Legion::Extensions::Factory::PipelineRunner.new(spec_path: '', output_dir: root)
+    runner.send(:remember_workspace, prepared: prepared)
+    runner.send(:copy_artifacts, workspace: workspace, artifacts: [
+                  { file_path: candidate, target_path: 'lib/original.rb' }, { file_path: candidate, target_path: 'lib/new.rb' }
+                ])
+
+    expect(runner.send(:cleanup_prepared_workspace)).to include(success: true, status: :restored)
+    expect(File.read(original)).to eq("ORIGINAL = true\n")
+    expect(File.stat(original).mode & 0o7777).to eq(0o640)
+    expect(File).not_to exist(File.join(workspace, 'lib/new.rb'))
+    expect(commands).to include('git checkout main')
+    expect(commands).not_to include('git checkout -- lib/original.rb lib/new.rb')
+  end
+
+  it 'holds filename-only cleanup without changing a file or branch' do
+    target = File.join(workspace, 'original.rb')
+    File.write(target, "USER_EDIT = true\n")
+    result = described_class.revert(workspace: workspace, files: ['original.rb'], branch: branch, original_branch: 'main')
+
+    expect(result).to include(success: false, status: :cleanup_conflict, reason: :missing_write_receipt)
+    expect(File.read(target)).to eq("USER_EDIT = true\n")
+    expect(commands).to be_empty
   end
 end
