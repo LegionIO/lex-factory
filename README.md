@@ -17,8 +17,12 @@ and broker delivery still require deployment verification.
 
 Receipt currently returns `success: false`, `status: 'task.skipped'`,
 `outcome: :unassessed` and a precise `reason`. Valid assignments remain held as
-`report_contract_unavailable`: Developer's candidate/report contract and the
-committed selection fact for the optional Factory edge are not yet available.
+`report_contract_unavailable` after reading Developer's committed schema-1
+`project_candidate` through custody. The reader verifies the admitted request
+revision/digest, declared construction output, source-set commitment, candidate
+bytes and complete source manifest. Candidate integrity does not establish
+requirements coverage or a measured check. The committed selection fact for
+the optional Factory edge and its coverage/report contract are still unavailable.
 No receipt, qualification, publication or successor is produced. There is no
 installable Factory graph yet. Keep the adapter disabled until those owner
 contracts, installed relationships and normal daemon delivery are verified.

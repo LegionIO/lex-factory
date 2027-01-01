@@ -47,7 +47,7 @@ RSpec.describe Legion::Extensions::Factory::Runners::Receipt do
       expect(described_class.record(**arguments)).to eq(success: false, status: 'task.skipped', outcome: :unassessed, reason: :custody_unavailable)
     end
 
-    it 'passes only native context to custody and preserves refusal or the missing producer contract' do
+    it 'passes only native context to custody and preserves refusal or the missing candidate contract' do
       custody = Module.new do
         def self.resolve_assignment(**); end
       end
@@ -56,7 +56,23 @@ RSpec.describe Legion::Extensions::Factory::Runners::Receipt do
       expect(custody).to receive(:resolve_assignment).with(**arguments, action: 'factory_receipt', task_context: context)
                                                      .and_return({ success: false, reason: :digest_mismatch }, { success: true, assignment: {} })
       expect(described_class.record(**arguments, task_context: { tenant_id: 'other' })).to include(reason: :digest_mismatch)
-      expect(described_class.record(**arguments)).to eq(success: false, status: 'task.skipped', outcome: :unassessed, reason: :report_contract_unavailable)
+      reader = Legion::Extensions::Factory::Helpers::ConstructionCandidate
+      expect(reader).to receive(:read).with(scope_ref: 'scope-1', operation_id: 'receipt-1', assignment: {}, task_context: context)
+                                      .and_return(success: false, reason: :candidate_contract_unavailable)
+      expect(described_class.record(**arguments)).to eq(success: false, status: 'task.skipped', outcome: :unassessed, reason: :candidate_contract_unavailable)
+    end
+
+    it 'keeps verified candidate integrity separate from receipt and selection success' do
+      custody = Module.new do
+        def self.resolve_assignment(**); end
+      end
+      stub_const('Legion::Extensions::Developer::Helpers::ProjectRequest', custody)
+      allow(boundary).to receive(:custody_available?).and_return(true)
+      allow(custody).to receive(:resolve_assignment).and_return(success: true, assignment: {})
+      allow(Legion::Extensions::Factory::Helpers::ConstructionCandidate).to receive(:read).and_return(success: true)
+      result = described_class.record(**arguments)
+      expect(result).to eq(success: false, status: 'task.skipped', outcome: :unassessed, reason: :report_contract_unavailable)
+      expect(result.keys).not_to include(:next, :receipt_ref, :receipt_digest, :coverage)
     end
   end
 end

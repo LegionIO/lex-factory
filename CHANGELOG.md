@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.23] - 2027-01-01
+
+### Added
+- Read Developer's committed candidate through custody and verify its exact request revision, declared construction output, source-set identity, bytes and complete manifest before the existing report-contract hold.
+- Preserve candidate custody and integrity refusals without creating a receipt, qualification or successor; optional-edge selection and requirements coverage still require their producer contract.
+
 ## [0.1.22] - 2027-01-01
 
 ### Added
