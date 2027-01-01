@@ -3,6 +3,7 @@
 require 'legion/extensions/factory/pipeline_runner'
 require 'legion/extensions/factory/helpers/spec_writer'
 require 'legion/extensions/factory/helpers/local_routes'
+require 'legion/extensions/factory/helpers/shared_construction'
 
 module Legion
   module Extensions
@@ -51,6 +52,10 @@ module Legion
           end
 
           def run_pipeline(spec_path: nil, output_dir: nil, task_id: nil, work_item: nil, publication: nil, **, &review)
+            if Legion::Extensions::Factory::Helpers::SharedConstruction.bound?(task_id: task_id)
+              return { success: false, status: 'task.skipped', reason: :construction_required }
+            end
+
             inputs = Legion::Extensions::Factory::Helpers::SpecWriter.resolve_inputs(
               spec_path: spec_path, output_dir: output_dir, work_item: work_item
             )

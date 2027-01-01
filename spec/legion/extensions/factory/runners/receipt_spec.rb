@@ -1,0 +1,62 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+
+RSpec.describe Legion::Extensions::Factory::Runners::Receipt do
+  let(:arguments) { { scope_ref: 'scope-1', operation_id: 'receipt-1', input_ref: 'input-1', input_digest: 'a' * 64 } }
+  let(:boundary) { Legion::Extensions::Factory::Helpers::SharedConstruction }
+  let(:binding) do
+    { scope_ref: 'scope-1', tenant_id: 'tenant-1', request_revision: 1, request_digest: 'b' * 64, graph_revision: 'graph-1' }
+  end
+  let(:context) do
+    { task_id: 3, parent_id: 2, master_id: 1, function_id: 4, chain_id: 5, relationship_id: 6,
+      tenant_id: 'tenant-1', entry_binding: binding }
+  end
+
+  it 'declares exactly the four portable inputs and no helper operations' do
+    expect(described_class.public_instance_methods(false)).to eq([:record])
+    expect(described_class.definition_for(:record)[:inputs].keys).to match_array(arguments.keys)
+  end
+
+  it 'is disabled without loading Developer and validates malformed references first' do
+    expect(boundary).not_to receive(:custody_available?)
+    expect(described_class.record(**arguments)).to include(success: false, status: 'task.skipped', reason: :receipt_disabled)
+    expect(described_class.record(**arguments, input_digest: 'wrong')).to include(reason: :invalid_reference)
+    expect(Legion::Extensions::Factory.data_required?).to be(false)
+    expect(Legion::Extensions::Factory.llm_required?).to be(false)
+  end
+
+  context 'when selected' do
+    around do |example|
+      Legion::Settings.with_overlay(extensions: { factory: { receipt: { enabled: true } } }) { example.run }
+    end
+
+    before { allow(boundary).to receive(:task_context).and_return(context) }
+
+    it 'requires Data and rejects missing or mismatched native lineage without loading custody' do
+      expect(Legion::Extensions::Factory.data_required?).to be(true)
+      expect(boundary).not_to receive(:custody_available?)
+      [context.except(:entry_binding), context.merge(relationship_id: nil), context.merge(entry_binding: binding.merge(scope_ref: 'other'))].each do |value|
+        allow(boundary).to receive(:task_context).and_return(value)
+        expect(described_class.record(**arguments)).to include(reason: :native_binding_unavailable)
+      end
+    end
+
+    it 'holds unavailable custody without emitting next or receipt references' do
+      allow(boundary).to receive(:custody_available?).and_return(false)
+      expect(described_class.record(**arguments)).to eq(success: false, status: 'task.skipped', outcome: :unassessed, reason: :custody_unavailable)
+    end
+
+    it 'passes only native context to custody and preserves refusal or the missing producer contract' do
+      custody = Module.new do
+        def self.resolve_assignment(**); end
+      end
+      stub_const('Legion::Extensions::Developer::Helpers::ProjectRequest', custody)
+      allow(boundary).to receive(:custody_available?).and_return(true)
+      expect(custody).to receive(:resolve_assignment).with(**arguments, action: 'factory_receipt', task_context: context)
+                                                     .and_return({ success: false, reason: :digest_mismatch }, { success: true, assignment: {} })
+      expect(described_class.record(**arguments, task_context: { tenant_id: 'other' })).to include(reason: :digest_mismatch)
+      expect(described_class.record(**arguments)).to eq(success: false, status: 'task.skipped', outcome: :unassessed, reason: :report_contract_unavailable)
+    end
+  end
+end

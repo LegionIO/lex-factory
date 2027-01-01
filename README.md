@@ -8,6 +8,27 @@ Use Ruby 3.4 or later. Add `gem 'lex-factory'` to the host's Gemfile and run `bu
 
 ## Pipeline
 
+The optional `Runners::Receipt.record(scope_ref:, operation_id:, input_ref:, input_digest:, **)`
+entry point is dormant. `extensions.factory.receipt.enabled` defaults to `false`.
+Enabling it requires Data and optional Developer custody at the receiver. The matching
+literal subscription uses normal function resolution and the generated
+`lex.factory.runners.receipt.#` binding on `lex.factory`; actual fleet registration
+and broker delivery still require deployment verification.
+
+Receipt currently returns `success: false`, `status: 'task.skipped'`,
+`outcome: :unassessed` and a precise `reason`. Valid assignments remain held as
+`report_contract_unavailable`: Developer's candidate/report contract and the
+committed selection fact for the optional Factory edge are not yet available.
+No receipt, qualification, publication or successor is produced. There is no
+installable Factory graph yet. Keep the adapter disabled until those owner
+contracts, installed relationships and normal daemon delivery are verified.
+
+Native managed tasks cannot enter standalone generation, even if caller metadata
+omits a shared-work marker. `run_pipeline` returns `construction_required` before
+specification writes or other effects. Status reads remain available. Standalone
+spec/work-item calls retain their signatures and need neither Developer nor Data.
+Factory has no extension-wide LLM startup requirement; generation still needs Codegen.
+
 1. **Discover** parses the specification, including sections and code blocks.
 2. **Define** turns bullet items under second-level headings into tasks.
 3. **Develop** asks the optional `lex-codegen` extension to generate an artifact for each task. Missing Codegen leaves the tasks pending.

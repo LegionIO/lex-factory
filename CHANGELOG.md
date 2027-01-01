@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.22] - 2027-01-01
+
+### Added
+- Add a disabled native Receipt subscription with four portable inputs and explicit custody, binding and report-contract holds; it produces no receipt or successor until the producer contract exists.
+- Block native managed work at the standalone generation entry before specification writes, generation, review or publication.
+
+### Changed
+- Require Data only when Receipt is enabled; remove the extension-wide LLM startup requirement while retaining generation capability checks at use.
+
 ## [0.1.21] - 2026-12-31
 
 ### Fixed

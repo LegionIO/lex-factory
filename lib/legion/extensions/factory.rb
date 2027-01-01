@@ -8,11 +8,13 @@ require 'legion/extensions/factory/helpers/spec_writer'
 require 'legion/extensions/factory/helpers/checkout_delivery'
 require 'legion/extensions/factory/pipeline_runner'
 require 'legion/extensions/factory/runners/factory'
+require 'legion/extensions/factory/runners/receipt'
 
 require 'legion/extensions/factory/transport/exchanges/factory'
 require 'legion/extensions/factory/transport/queues/factory'
 
 require 'legion/extensions/factory/actors/factory'
+require 'legion/extensions/factory/actors/receipt'
 
 module Legion
   module Extensions
@@ -21,11 +23,11 @@ module Legion
 
       class << self
         def data_required?
-          false
+          settings[:receipt][:enabled] == true
         end
 
         def llm_required?
-          true
+          false
         end
 
         def remote_invocable?
