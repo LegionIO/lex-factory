@@ -60,7 +60,7 @@ RSpec.describe 'Factory issue delivery' do
         next result if result
 
         case command
-        when 'git status --porcelain', 'git add lib/timeout.rb', 'git push origin factory/issue-42'
+        when 'git status --porcelain', 'git add lib/timeout.rb', 'git add -- lib/timeout.rb', 'git push origin factory/issue-42'
           { success: true, truncated: false, stdout: '' }
         when 'git branch -v --list factory/issue-42'
           { success: true, truncated: false, stdout: branch == 'factory/issue-42' ? "* #{branch}\n" : '' }

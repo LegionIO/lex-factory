@@ -8,6 +8,7 @@
 
 ### Changed
 - Require Data only when Receipt is enabled; remove the extension-wide LLM startup requirement while retaining generation capability checks at use.
+- Keep delivery fixtures compatible with Exec's explicit Git path separator as well as its earlier supported command shape.
 
 ## [0.1.21] - 2026-12-31
 
