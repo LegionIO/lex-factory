@@ -15,17 +15,44 @@ literal subscription uses normal function resolution and the generated
 `lex.factory.runners.receipt.#` binding on `lex.factory`; actual fleet registration
 and broker delivery still require deployment verification.
 
-Receipt currently returns `success: false`, `status: 'task.skipped'`,
-`outcome: :unassessed` and a precise `reason`. Valid assignments remain held as
-`report_contract_unavailable` after reading Developer's committed schema-1
-`project_candidate` through custody. The reader verifies the admitted request
-revision/digest, declared construction output, source-set commitment, candidate
-bytes and complete source manifest. Candidate integrity does not establish
-requirements coverage or a measured check. The committed selection fact for
-the optional Factory edge and its coverage/report contract are still unavailable.
-No receipt, qualification, publication or successor is produced. There is no
-installable Factory graph yet. Keep the adapter disabled until those owner
-contracts, installed relationships and normal daemon delivery are verified.
+Receipt reopens Developer04's committed schema-1 `project_candidate` and
+`terminal_selection` materials, checking the admitted request, declared producer,
+source set, complete candidate manifest and selection target. It requires declared
+`project_report` and `factory_receipt` output slots. No selection is inferred from
+loaded gems or caller flags. Developer 0.1.10 source at `1a9229f` supplies the
+selection producer and the compatible Results reader; those sources are not yet
+a deployed service contract.
+
+Factory writes a canonical `factory_project_report` and typed `factory_receipt`
+through Developer custody. Optional request `requirements` are at most 256
+`{id: "requirement-1", paths: ["lib/example.rb"]}` entries. Coverage records declared
+path presence in the verified manifest, never semantic correctness. Missing
+requirements remain unassessed. No checks requested means quality is unassessed
+and delivery is `not_requested`. Selected assessments require Eval's schema-2
+assessment plus its completed producer effect, exact input and candidate identity.
+Selected project measurements require Validator's schema-2 committed measurement
+and producer/input/source identity. Unsupported report shapes hold explicitly;
+failed measurements stay failed. All source and producer-input references must
+be declared in the receiving operation's material set. No check, grader, model,
+checkout or publication runs in Receipt.
+
+The receipt digest binds its report and coverage. The canonical effect binds that
+actual material and the admitted input, excluding outgoing handoff. A distinct
+preassigned Results input carries the original candidate and selection, Factory
+receipt and predecessor effect commitments. Tasker >= 0.4.19 must prove the exact
+native task, tenant, chain, admitted graph, trigger/action and `$.results.next`
+JSONPath relationship before writes and before handoff. Missing/ineligible binding
+holds without current completion or `next`; absent assigned next emits none.
+Completed replay rereads the same report/receipt and verifies or recovers only the
+same next input. Runner and Tasker own completion and dispatch.
+
+Keep Receipt disabled. The post-grade source path still needs Eval to propagate
+the committed terminal selection and candidate commitments into its bounded result
+and next input; its inspected receiver does not do that. The complete inert combined
+workflow is withheld at that producer boundary rather than declaring an unsupported
+predicate. Native registration/broker binding, one fixed graph with interleaved
+artifact-only and independently assessed requests, two-daemon/origin handoff,
+restart and mixed-version qualification remain required before activation.
 
 Native managed tasks cannot enter standalone generation, even if caller metadata
 omits a shared-work marker. `run_pipeline` returns `construction_required` before

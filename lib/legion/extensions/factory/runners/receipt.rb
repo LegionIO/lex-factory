@@ -3,6 +3,7 @@
 require 'legion/settings/helper'
 require 'legion/extensions/factory/helpers/shared_construction'
 require 'legion/extensions/factory/helpers/construction_candidate'
+require 'legion/extensions/factory/helpers/selected_receipt'
 
 module Legion
   module Extensions
@@ -17,14 +18,20 @@ module Legion
             extend Legion::Extensions::Definitions
 
             definition :record,
-                       desc:    'Receive a committed construction assignment; hold until the selected report contract is available.',
+                       desc:    'Record selected construction coverage and a typed receipt; commit the assigned Results input.',
                        inputs:  {
                          scope_ref: { type: :string, required: true }, operation_id: { type: :string, required: true },
                          input_ref: { type: :string, required: true }, input_digest: { type: :string, required: true }
                        },
                        outputs: {
                          success: { type: :boolean }, status: { type: :string },
-                         outcome: { type: :symbol }, reason: { type: :symbol }
+                         scope_ref: { type: :string }, operation_id: { type: :string }, input_ref: { type: :string }, input_digest: { type: :string },
+                         candidate_ref: { type: :string }, candidate_digest: { type: :string },
+                         assessment_ref: { type: :string }, assessment_digest: { type: :string }, effect: { type: :hash },
+                         terminal_selection: { type: :string }, terminal_selection_ref: { type: :string }, terminal_selection_digest: { type: :string },
+                         quality: { type: :string }, outcome: { type: :symbol }, reason: { type: :symbol }, coverage: { type: :hash },
+                         receipt_ref: { type: :string }, receipt_digest: { type: :string },
+                         project_report_ref: { type: :string }, project_report_digest: { type: :string }, next: { type: :hash }
                        }
           end
 
@@ -48,10 +55,14 @@ module Legion
                          candidate = Legion::Extensions::Factory::Helpers::ConstructionCandidate.read(
                            scope_ref: scope_ref, operation_id: operation_id, assignment: resolved[:assignment], task_context: boundary.task_context
                          )
-                         # Developer04 supplies candidate bytes, but not the committed
-                         # optional-edge selection/coverage contract. Integrity alone
-                         # cannot authorize a receipt or select a successor.
-                         candidate[:success] == true ? :report_contract_unavailable : candidate[:reason]
+                         if candidate[:success] == true
+                           result = Legion::Extensions::Factory::Helpers::SelectedReceipt.new(
+                             scope_ref: scope_ref, operation_id: operation_id, input_ref: input_ref, input_digest: input_digest,
+                             assignment: resolved[:assignment], task_context: boundary.task_context
+                           ).record
+                           return { **result }
+                         end
+                         candidate[:reason]
                        else
                          resolved[:reason]
                        end

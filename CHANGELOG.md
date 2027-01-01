@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.24] - 2027-01-01
+
+### Added
+- Consume Developer terminal-selection material, verify selected committed report provenance, and record bounded declared-path coverage, a canonical project report and typed Factory receipt without generation, grading or publication.
+- Commit the preassigned Results input through custody after effect evidence, verify the installed relationship and admitted graph, and recover/replay the same receipt and handoff.
+- Keep unsupported or missing selected evidence held; preserve failed measurements. Receipt stays disabled pending source and runtime qualification.
+
 ## [0.1.23] - 2027-01-01
 
 ### Added

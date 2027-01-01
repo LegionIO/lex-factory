@@ -37,7 +37,7 @@ RSpec.describe Legion::Extensions::Factory::Helpers::ConstructionCandidate do
   end
 
   it 'reads exact declared candidate bytes and every manifest entry without execution or qualification' do
-    expect(described_class.read(**arguments)).to eq(success: true, candidate_ref: 'candidate-1', candidate_digest: digest)
+    expect(described_class.read(**arguments)).to include(success: true, candidate_ref: 'candidate-1', candidate_digest: digest)
   end
 
   it 'preserves owner refusals and refuses a changed admitted request before reading candidate material' do

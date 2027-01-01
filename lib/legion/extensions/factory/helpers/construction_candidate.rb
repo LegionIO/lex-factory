@@ -44,7 +44,8 @@ module Legion
             end
             return { success: false, reason: :candidate_manifest_mismatch } unless manifest_matches?(candidate: candidate)
 
-            { success: true, candidate_ref: reference, candidate_digest: digest }
+            result = { success: true, candidate_ref: reference, candidate_digest: digest }
+            result.merge(candidate: candidate, request: original[:request])
           rescue Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: :factory_candidate_read)
             { success: false, reason: :invalid_candidate_material }

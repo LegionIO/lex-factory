@@ -70,6 +70,8 @@ RSpec.describe Legion::Extensions::Factory::Runners::Receipt do
       allow(boundary).to receive(:custody_available?).and_return(true)
       allow(custody).to receive(:resolve_assignment).and_return(success: true, assignment: {})
       allow(Legion::Extensions::Factory::Helpers::ConstructionCandidate).to receive(:read).and_return(success: true)
+      held = { success: false, status: 'task.skipped', outcome: :unassessed, reason: :report_contract_unavailable }
+      allow(Legion::Extensions::Factory::Helpers::SelectedReceipt).to receive(:new).and_return(double(record: held))
       result = described_class.record(**arguments)
       expect(result).to eq(success: false, status: 'task.skipped', outcome: :unassessed, reason: :report_contract_unavailable)
       expect(result.keys).not_to include(:next, :receipt_ref, :receipt_digest, :coverage)
