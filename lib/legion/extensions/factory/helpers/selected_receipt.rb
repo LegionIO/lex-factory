@@ -100,14 +100,16 @@ module Legion
             declared = producer[:terminal_selection]
             expected = @assignment.slice(:project_ref, :request_ref, :request_revision, :request_digest, :scope_ref, :construction_policy,
                                          :candidate_ref, :candidate_digest)
-                                  .merge(schema: 1, claim: 'terminal_selection', target: 'factory_receipt', next_stage: @arguments[:operation_id])
+                                  .merge(schema: 1, claim: 'terminal_selection', target: 'factory_receipt', next_stage: producer[:next_stage])
             slot = producer.dig(:outputs, :terminal_selection)
             valid = @assignment[:terminal_selection] == 'factory_receipt' && declared.is_a?(Hash) && slot.is_a?(Hash) &&
                     slot[:role] == 'terminal_selection' && slot[:reference] == @assignment[:terminal_selection_ref] &&
-                    declared[:target] == 'factory_receipt' && declared[:next_stage] == @arguments[:operation_id] &&
+                    declared[:target] == 'factory_receipt' && declared[:next_stage] == producer[:next_stage] &&
+                    %w[artifact_only independently_assessed].include?(@assignment[:construction_policy]) &&
+                    @assignment[:construction_policy] == @request[:construction_policy] &&
                     expected.all? { |key, value| selection[key] == value } &&
                     %i[assessment_ref assessment_digest project_report_ref project_report_digest].all? do |key|
-                      selection[key] == @assignment[key] && selection[key] == declared[key]
+                      selection[key] == declared[key]
                     end
             @schema.reject!(reason: :terminal_selection_mismatch) unless valid
           end

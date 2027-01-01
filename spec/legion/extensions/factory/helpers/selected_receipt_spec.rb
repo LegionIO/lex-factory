@@ -62,7 +62,7 @@ RSpec.describe Legion::Extensions::Factory::Helpers::SelectedReceipt do
   end
   let(:candidate) { identity.merge(operation_id: 'construct-1', source_set_digest: 'd' * 64, manifest: { 'lib/example.rb': {} }) }
   let(:request) do
-    { requirements: [{ id: 'req-1', paths: ['lib/example.rb'] }, { id: 'req-2', paths: ['lib/missing.rb'] }],
+    { construction_policy: 'artifact_only', requirements: [{ id: 'req-1', paths: ['lib/example.rb'] }, { id: 'req-2', paths: ['lib/missing.rb'] }],
       operations:   {
         'construct-1': { action: 'construct', next_stage: 'factory-1', terminal_selection: { target: 'factory_receipt', next_stage: 'factory-1' },
                          outputs: { terminal_selection: slot(reference: 'selection-1', role: 'terminal_selection') } },
@@ -177,6 +177,21 @@ RSpec.describe Legion::Extensions::Factory::Helpers::SelectedReceipt do
     expect(invoke).to include(success: false, reason: :terminal_selection_mismatch)
   end
 
+  it 'refuses a changed declared target, stage or unsupported request policy before writes' do
+    expect(owner).not_to receive(:commit_effect)
+    declared = request[:operations][:'construct-1'][:terminal_selection]
+    declared[:target] = 'results'
+    expect(invoke).to include(success: false, reason: :terminal_selection_mismatch)
+    declared[:target] = 'factory_receipt'
+    declared[:next_stage] = 'another-stage'
+    expect(invoke).to include(success: false, reason: :terminal_selection_mismatch)
+    declared[:next_stage] = 'factory-1'
+    request[:construction_policy] = assignment[:construction_policy] = selection[:construction_policy] = 'eval_selected'
+    materials['selection-1'][:bytes] = schema.bytes(value: selection)
+    assignment[:terminal_selection_digest] = digest(value: selection)
+    expect(invoke).to include(success: false, reason: :terminal_selection_mismatch)
+  end
+
   it 'records an absent requirement declaration honestly and emits no successor when none was assigned' do
     request.delete(:requirements)
     assignment.delete(:next_stage)
@@ -199,7 +214,7 @@ RSpec.describe Legion::Extensions::Factory::Helpers::SelectedReceipt do
   end
 
   it 'holds missing selected assessment rather than manufacturing a passing check' do
-    assignment[:construction_policy] = selection[:construction_policy] = 'independently_assessed'
+    request[:construction_policy] = assignment[:construction_policy] = selection[:construction_policy] = 'independently_assessed'
     materials['selection-1'][:bytes] = schema.bytes(value: selection)
     assignment[:terminal_selection_digest] = digest(value: selection)
     expect(owner).not_to receive(:commit_effect)
@@ -214,10 +229,7 @@ RSpec.describe Legion::Extensions::Factory::Helpers::SelectedReceipt do
         implementation_ref: { reference: 'candidate-1', digest: 'c' * 64 }, source_set_digest: 'd' * 64,
         assessment_status: 'assessed', verdict: 'pass' }
     end
-    let(:selection) do
-      super().merge(assessment_ref: 'assessment-1', assessment_digest: digest(value: assessment))
-    end
-    let(:assignment) { super().merge(selection.slice(:assessment_ref, :assessment_digest)) }
+    let(:assignment) { super().merge(assessment_ref: 'assessment-1', assessment_digest: digest(value: assessment)) }
     let(:assessment_effect) do
       { success: true, state: :completed, receipt: { payload: {
         action: 'grade', destination: { function_id: 9 }, request: identity.except(:scope_ref).merge(tenant_id: 'tenant-1'),
@@ -227,7 +239,6 @@ RSpec.describe Legion::Extensions::Factory::Helpers::SelectedReceipt do
     end
 
     before do
-      request[:operations][:'construct-1'][:terminal_selection].merge!(selection.slice(:assessment_ref, :assessment_digest))
       request[:operations][:'grade-1'] = {
         action: 'grade', destination: { function_id: 9 }, input_ref: 'grade-input',
         outputs: { assessment: slot(reference: 'assessment-1', role: 'assessment') }
@@ -243,14 +254,63 @@ RSpec.describe Legion::Extensions::Factory::Helpers::SelectedReceipt do
       expect(Legion::JSON.load(materials['report-1'][:bytes])).to include(quality: 'passed')
     end
 
+    it 'accepts post-grade provenance without future digests in the immutable pre-grade selection' do
+      request[:construction_policy] = assignment[:construction_policy] = selection[:construction_policy] = 'independently_assessed'
+      request[:operations][:'construct-1'][:next_stage] = 'grade-1'
+      request[:operations][:'construct-1'][:terminal_selection][:next_stage] = selection[:next_stage] = 'grade-1'
+      materials['selection-1'][:bytes] = schema.bytes(value: selection)
+      assignment[:terminal_selection_digest] = digest(value: selection)
+      original = materials['selection-1'][:bytes].dup.freeze
+      expect(selection).not_to have_key(:assessment_digest)
+      expect(request[:operations][:'construct-1'][:terminal_selection]).not_to have_key(:assessment_digest)
+      result = invoke
+      expect(result).to include(success: true, quality: 'passed', terminal_selection_digest: Digest::SHA256.hexdigest(original))
+      expect(materials['selection-1'][:bytes]).to eq(original)
+      expect(invoke).to eq(result)
+    end
+
+    it 'refuses a post-grade policy substitution even with matching selection bytes' do
+      assignment[:construction_policy] = selection[:construction_policy] = 'independently_assessed'
+      materials['selection-1'][:bytes] = schema.bytes(value: selection)
+      assignment[:terminal_selection_digest] = digest(value: selection)
+      expect(owner).not_to receive(:commit_effect)
+      expect(invoke).to include(success: false, reason: :terminal_selection_mismatch)
+    end
+
+    it 'refuses changed candidate or policy commitments in the post-grade assignment' do
+      expect(owner).not_to receive(:commit_effect)
+      assignment[:candidate_digest] = 'f' * 64
+      expect(invoke).to include(success: false, reason: :terminal_selection_mismatch)
+      assignment[:candidate_digest] = 'c' * 64
+      assignment[:construction_policy] = 'independently_assessed'
+      expect(invoke).to include(success: false, reason: :terminal_selection_mismatch)
+    end
+
+    it 'refuses changed assessment bytes, missing pairs and another candidate without writing evidence' do
+      expect(owner).not_to receive(:commit_effect)
+      assignment.delete(:assessment_digest)
+      expect(invoke).to include(success: false, reason: :report_contract_unavailable)
+      assignment[:assessment_digest] = 'f' * 64
+      expect(invoke).to include(success: false, reason: :digest_mismatch)
+      assessment_input[:implementation_digest] = 'f' * 64
+      materials['grade-input'][:bytes] = schema.bytes(value: assessment_input)
+      assessment_effect[:receipt][:payload][:input][:digest] = digest(value: assessment_input)
+      assignment[:assessment_digest] = digest(value: assessment)
+      expect(invoke).to include(success: false, reason: :report_identity_mismatch)
+    end
+
+    it 'preserves an unassessed Eval result without fabricating a pass' do
+      assessment[:assessment_status] = 'unassessed'
+      assignment[:assessment_digest] = digest(value: assessment)
+      assessment_effect[:receipt][:payload][:observed_result][:digest] = digest(value: assessment)
+      materials['assessment-1'][:bytes] = schema.bytes(value: assessment)
+      expect(invoke).to include(success: true, quality: 'unassessed')
+    end
+
     it 'records a failed selected measurement as failed' do
       assessment[:verdict] = 'fail'
       assessment_effect[:receipt][:payload][:observed_result][:digest] = digest(value: assessment)
-      selection[:assessment_digest] = digest(value: assessment)
-      assignment[:assessment_digest] = selection[:assessment_digest]
-      assignment[:terminal_selection_digest] = digest(value: selection)
-      request[:operations][:'construct-1'][:terminal_selection][:assessment_digest] = selection[:assessment_digest]
-      materials['selection-1'][:bytes] = schema.bytes(value: selection)
+      assignment[:assessment_digest] = digest(value: assessment)
       materials['assessment-1'][:bytes] = schema.bytes(value: assessment)
       expect(invoke).to include(success: true)
       expect(Legion::JSON.load(materials['report-1'][:bytes])).to include(quality: 'failed')
@@ -281,8 +341,7 @@ RSpec.describe Legion::Extensions::Factory::Helpers::SelectedReceipt do
         verification_digest: 'e' * 64, verification_operation_id: 'verify-1', status: 'passed'
       )
     end
-    let(:selection) { super().merge(project_report_ref: 'measurement-1', project_report_digest: digest(value: measurement)) }
-    let(:assignment) { super().merge(selection.slice(:project_report_ref, :project_report_digest)) }
+    let(:assignment) { super().merge(project_report_ref: 'measurement-1', project_report_digest: digest(value: measurement)) }
     let(:measurement_effect) do
       { success: true, state: :completed, receipt: { payload: {
         action: 'measure', destination: { function_id: 10 }, request: identity.except(:scope_ref).merge(tenant_id: 'tenant-1'),
@@ -292,7 +351,6 @@ RSpec.describe Legion::Extensions::Factory::Helpers::SelectedReceipt do
     end
 
     before do
-      request[:operations][:'construct-1'][:terminal_selection].merge!(selection.slice(:project_report_ref, :project_report_digest))
       request[:operations][:'measure-1'] = {
         action: 'measure', destination: { function_id: 10 }, input_ref: 'measure-input',
         outputs: { measurement: slot(reference: 'measurement-1', role: 'project_measurement') }

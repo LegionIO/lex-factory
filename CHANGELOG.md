@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.25] - 2027-01-01
+
+### Fixed
+- Validate immutable Construction selection and request policy separately from later Eval/Validator evidence, so pre-grade selection never requires a future report digest. Preserve completed producer, input, candidate, source and root checks for post-grade evidence.
+- Bind selection to the declared Construction successor, including an intervening grade, without permitting Eval to select policy or manufacture a passing report.
+
 ## [0.1.24] - 2027-01-01
 
 ### Added

@@ -17,7 +17,12 @@ and broker delivery still require deployment verification.
 
 Receipt reopens Developer04's committed schema-1 `project_candidate` and
 `terminal_selection` materials, checking the admitted request, declared producer,
-source set, complete candidate manifest and selection target. It requires declared
+source set, complete candidate manifest, selection target and original request policy.
+The immutable pre-grade selection binds the candidate and Construction's declared
+successor (which may be Eval). Later assessment/report references and digests belong
+to the post-grade assignment and are verified independently through producer custody;
+Construction never needs a future grade digest. Eval carries the existing selection
+and policy without choosing them. It requires declared
 `project_report` and `factory_receipt` output slots. No selection is inferred from
 loaded gems or caller flags. Developer 0.1.10 source at `1a9229f` supplies the
 selection producer and the compatible Results reader; those sources are not yet
