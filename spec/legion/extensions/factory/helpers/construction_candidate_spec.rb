@@ -81,4 +81,17 @@ RSpec.describe Legion::Extensions::Factory::Helpers::ConstructionCandidate do
     expect(described_class.read(**arguments, assignment: assignment.merge(candidate_digest: Digest::SHA256.hexdigest('{'))))
       .to include(success: false, reason: :invalid_candidate_material)
   end
+
+  context 'with Developer local custody' do
+    let(:context) { { task_id: 3, function_id: 7 } }
+    let(:arguments) { super().merge(owner: owner) }
+
+    before { stub_const('Legion::Extensions::Developer::Helpers::LocalProjectRequest', owner) }
+
+    it 'uses the resolved immutable local request without inventing an entry binding or accepting another revision' do
+      expect(described_class.read(**arguments)).to include(success: true, candidate_digest: digest)
+      changed = assignment.merge(request_revision: 2)
+      expect(described_class.read(**arguments, assignment: changed)).to include(success: false, reason: :request_revision_mismatch)
+    end
+  end
 end

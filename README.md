@@ -10,8 +10,13 @@ Use Ruby 3.4 or later. Add `gem 'lex-factory'` to the host's Gemfile and run `bu
 
 The optional `Runners::Receipt.record(scope_ref:, operation_id:, input_ref:, input_digest:, **)`
 entry point is dormant. `extensions.factory.receipt.enabled` defaults to `false`.
-Enabling it requires Data and optional Developer custody at the receiver. The matching
-literal subscription uses normal function resolution and the generated
+Enabling it requires Data and optional Developer custody at the receiver. Developer
+0.1.12 or later also supplies daemon-local custody for a tracked local task. Factory
+uses that existing owner to resolve the immutable request, candidate and selected
+reports; the owner retains its installation/principal checks. Local receipts use the
+local effect format and cannot emit a fleet successor. An assigned successor holds
+before any receipt write. Untracked calls and mixed local/fleet lineage refuse.
+The matching literal subscription uses normal function resolution and the generated
 `lex.factory.runners.receipt.#` binding on `lex.factory`; actual fleet registration
 and broker delivery still require deployment verification.
 
@@ -24,9 +29,9 @@ to the post-grade assignment and are verified independently through producer cus
 Construction never needs a future grade digest. Eval carries the existing selection
 and policy without choosing them. It requires declared
 `project_report` and `factory_receipt` output slots. No selection is inferred from
-loaded gems or caller flags. Developer 0.1.10 source at `1a9229f` supplies the
-selection producer and the compatible Results reader; those sources are not yet
-a deployed service contract.
+loaded gems or caller flags. Developer supplies the selection producer and the
+compatible Results reader; source compatibility alone is not a deployed service
+contract.
 
 Factory writes a canonical `factory_project_report` and typed `factory_receipt`
 through Developer custody. Optional request `requirements` are at most 256
@@ -51,10 +56,11 @@ holds without current completion or `next`; absent assigned next emits none.
 Completed replay rereads the same report/receipt and verifies or recovers only the
 same next input. Runner and Tasker own completion and dispatch.
 
-Keep Receipt disabled. The post-grade source path still needs Eval to propagate
-the committed terminal selection and candidate commitments into its bounded result
-and next input; its inspected receiver does not do that. The complete inert combined
-workflow is withheld at that producer boundary rather than declaring an unsupported
+Keep Receipt disabled. Eval's inspected receiver now carries the candidate and
+terminal-selection commitments into the next input, with its own assessment digest.
+Its bounded result still needs the predeclared selection fact for the installed
+terminal predicates. The complete inert combined workflow is withheld at that
+producer boundary rather than declaring an unsupported
 predicate. Native registration/broker binding, one fixed graph with interleaved
 artifact-only and independently assessed requests, two-daemon/origin handoff,
 restart and mixed-version qualification remain required before activation.

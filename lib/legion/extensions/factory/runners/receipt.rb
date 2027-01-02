@@ -47,18 +47,20 @@ module Legion
                      elsif !boundary.custody_available?
                        :custody_unavailable
                      else
-                       resolved = Legion::Extensions::Developer::Helpers::ProjectRequest.resolve_assignment(
+                       context = boundary.task_context
+                       owner = boundary.custody_owner(task_context: context)
+                       resolved = owner.resolve_assignment(
                          scope_ref: scope_ref, operation_id: operation_id, input_ref: input_ref, input_digest: input_digest,
-                         action: 'factory_receipt', task_context: boundary.task_context
+                         action: 'factory_receipt', task_context: context
                        )
                        if resolved[:success] == true
                          candidate = Legion::Extensions::Factory::Helpers::ConstructionCandidate.read(
-                           scope_ref: scope_ref, operation_id: operation_id, assignment: resolved[:assignment], task_context: boundary.task_context
+                           scope_ref: scope_ref, operation_id: operation_id, assignment: resolved[:assignment], task_context: context, owner: owner
                          )
                          if candidate[:success] == true
                            result = Legion::Extensions::Factory::Helpers::SelectedReceipt.new(
                              scope_ref: scope_ref, operation_id: operation_id, input_ref: input_ref, input_digest: input_digest,
-                             assignment: resolved[:assignment], task_context: boundary.task_context
+                             assignment: resolved[:assignment], task_context: context, owner: owner
                            ).record
                            return { **result }
                          end

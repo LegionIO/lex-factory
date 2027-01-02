@@ -57,7 +57,7 @@ RSpec.describe Legion::Extensions::Factory::Runners::Receipt do
                                                      .and_return({ success: false, reason: :digest_mismatch }, { success: true, assignment: {} })
       expect(described_class.record(**arguments, task_context: { tenant_id: 'other' })).to include(reason: :digest_mismatch)
       reader = Legion::Extensions::Factory::Helpers::ConstructionCandidate
-      expect(reader).to receive(:read).with(scope_ref: 'scope-1', operation_id: 'receipt-1', assignment: {}, task_context: context)
+      expect(reader).to receive(:read).with(scope_ref: 'scope-1', operation_id: 'receipt-1', assignment: {}, task_context: context, owner: custody)
                                       .and_return(success: false, reason: :candidate_contract_unavailable)
       expect(described_class.record(**arguments)).to eq(success: false, status: 'task.skipped', outcome: :unassessed, reason: :candidate_contract_unavailable)
     end
@@ -75,6 +75,54 @@ RSpec.describe Legion::Extensions::Factory::Runners::Receipt do
       result = described_class.record(**arguments)
       expect(result).to eq(success: false, status: 'task.skipped', outcome: :unassessed, reason: :report_contract_unavailable)
       expect(result.keys).not_to include(:next, :receipt_ref, :receipt_digest, :coverage)
+    end
+
+    context 'with tracked daemon-local work' do
+      let(:context) { { task_id: 3, function_id: 4, operation_owner: 'process', principal_source: :process } }
+      let(:local) do
+        Module.new do
+          def self.local_candidate?(**); end
+          def self.resolve_assignment(**); end
+        end
+      end
+
+      before do
+        stub_const('Legion::Extensions::Developer::Helpers::ProjectRequest', Module.new)
+        stub_const('Legion::Extensions::Developer::Helpers::LocalProjectRequest', local)
+        dependency = Gem::Specification.new do |spec|
+          spec.name = 'lex-developer'
+          spec.version = '0.1.12'
+        end
+        allow(Gem).to receive(:loaded_specs).and_return(Gem.loaded_specs.merge('lex-developer' => dependency))
+        allow(boundary).to receive(:custody_available?).and_return(true)
+        allow(boundary).to receive(:require).with('legion/extensions/developer/helpers/local_project_request').and_return(true)
+        allow(local).to receive(:local_candidate?).with(task_context: context).and_return(true)
+      end
+
+      it 'uses the existing local owner and preserves its owner-scope refusal without receipt effects' do
+        expect(local).to receive(:resolve_assignment).with(**arguments, action: 'factory_receipt', task_context: context)
+                                                     .and_return(success: false, reason: :owner_scope_unavailable)
+        expect(Legion::Extensions::Factory::Helpers::SelectedReceipt).not_to receive(:new)
+        expect(described_class.record(**arguments)).to include(success: false, reason: :owner_scope_unavailable)
+      end
+
+      it 'retains the resolved local owner through candidate and receipt processing' do
+        allow(local).to receive(:resolve_assignment).and_return(success: true, assignment: {})
+        expect(Legion::Extensions::Factory::Helpers::ConstructionCandidate).to receive(:read)
+          .with(scope_ref: 'scope-1', operation_id: 'receipt-1', assignment: {}, task_context: context, owner: local).and_return(success: true)
+        recorded = { success: true, status: 'task.completed', receipt_ref: 'receipt-1' }
+        expect(Legion::Extensions::Factory::Helpers::SelectedReceipt).to receive(:new)
+          .with(**arguments, assignment: {}, task_context: context, owner: local).and_return(double(record: recorded))
+        expect(described_class.record(**arguments, task_context: { tenant_id: 'other' })).to eq(recorded)
+      end
+
+      it 'refuses untracked or mixed local and fleet context before custody discovery' do
+        expect(boundary).not_to receive(:custody_available?)
+        [context.except(:task_id), context.merge(tenant_id: 'tenant-1'), context.merge(parent_id: 2)].each do |value|
+          allow(boundary).to receive(:task_context).and_return(value)
+          expect(described_class.record(**arguments)).to include(success: false, reason: :native_binding_unavailable)
+        end
+      end
     end
   end
 end

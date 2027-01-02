@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.26] - 2027-01-01
+
+### Added
+- Read and record selected Factory receipts through Developer's existing daemon-local custody owner for tracked local work, preserving request, candidate and report commitments without fleet tenancy.
+- Keep local receipt effects in the native local format and refuse fleet successors before writes; fleet receipts retain admitted graph, relationship and root checks. Receipt remains disabled pending runtime qualification.
+
 ## [0.1.25] - 2027-01-01
 
 ### Fixed

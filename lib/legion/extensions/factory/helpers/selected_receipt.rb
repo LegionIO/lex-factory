@@ -13,18 +13,20 @@ module Legion
           include Legion::Logging::Helper
           include Legion::JSON::Helper
 
-          def initialize(scope_ref:, operation_id:, input_ref:, input_digest:, assignment:, task_context:, **)
+          def initialize(scope_ref:, operation_id:, input_ref:, input_digest:, assignment:, task_context:,
+                         owner: Legion::Extensions::Developer::Helpers::ProjectRequest, **)
             @arguments = { scope_ref: scope_ref, operation_id: operation_id, input_ref: input_ref, input_digest: input_digest }
             @assignment = assignment
             @context = task_context
-            @owner = Legion::Extensions::Developer::Helpers::ProjectRequest
+            @owner = owner
+            @local = Legion::Extensions::Factory::Helpers::SharedConstruction.local_owner?(owner: owner)
             @schema = Legion::Extensions::Developer::Helpers::ProjectSchema
           end
 
           def record(**)
             candidate = Legion::Extensions::Factory::Helpers::ConstructionCandidate.read(
               scope_ref: @arguments[:scope_ref], operation_id: @arguments[:operation_id], assignment: @assignment,
-              task_context: @context
+              task_context: @context, owner: @owner
             )
             check(result: candidate)
             @candidate = candidate.fetch(:candidate)
@@ -149,11 +151,11 @@ module Legion
           end
 
           def verify_report_effect!(payload:, effect:, producer:, reference:, digest:, **)
-            expected_request = @assignment.slice(:project_ref, :request_ref, :request_revision, :request_digest).merge(tenant_id: @context[:tenant_id])
+            expected_request = effect_request
             valid = effect[:state] == :completed && payload.is_a?(Hash) && payload[:request] == expected_request &&
                     payload[:action] == producer[:action] && payload[:destination] == producer[:destination] &&
                     payload.dig(:input, :reference) == producer[:input_ref] &&
-                    payload.dig(:effect, :root_task_id) == @context[:master_id] &&
+                    (@local || payload.dig(:effect, :root_task_id) == @context[:master_id]) &&
                     payload.dig(:observed_result,
                                 :success) == true && payload.dig(:observed_result, :reference) == reference && payload.dig(:observed_result, :digest) == digest
             @schema.reject!(reason: :report_producer_mismatch) unless valid
@@ -244,22 +246,29 @@ module Legion
           end
 
           def transition(state:, acknowledgement:, **)
+            effect = { kind: 'material', identity: acknowledgement && acknowledgement[:reference], task_id: @context[:task_id] }
+            effect[:root_task_id] = @context[:master_id] unless @local
             payload = {
               schema: 1, action: @assignment[:action], destination: @assignment[:destination],
-              request: @assignment.slice(:project_ref, :request_ref, :request_revision, :request_digest).merge(tenant_id: @context[:tenant_id]),
+              request: effect_request,
               input: { reference: @arguments[:input_ref], digest: @arguments[:input_digest] },
-              effect: { kind: 'material', identity: acknowledgement && acknowledgement[:reference], task_id: @context[:task_id],
-                        root_task_id: @context[:master_id] }, observed_result: acknowledgement || {}
+              effect: effect, observed_result: acknowledgement || {}
             }
             @prior = check(result: @owner.commit_effect(**scope, input_digest: @arguments[:input_digest], expected_state: @prior[:state], state: state,
                                                                  payload: payload, task_context: @context, expected_generation: @prior[:generation],
                                                                  expected_receipt_digest: @prior[:transition_digest]))
           end
 
+          def effect_request(**)
+            request = @assignment.slice(:project_ref, :request_ref, :request_revision, :request_digest)
+            @local ? request.merge(scope_ref: @arguments[:scope_ref]) : request.merge(tenant_id: @context[:tenant_id])
+          end
+
           def prepare_next(**)
             stage = @assignment[:next_stage]
             return if stage.nil? && @assignment.dig(:outputs, :next_input).nil?
 
+            @schema.reject!(reason: :local_fleet_handoff_forbidden) if @local
             slot = output(role: 'assignment')
             operation = stage.is_a?(String) && @request.fetch(:operations)[stage.to_sym]
             unless operation.is_a?(Hash) && operation[:action] == 'result' && stage != @arguments[:operation_id] && operation[:input_ref] == slot[:reference]

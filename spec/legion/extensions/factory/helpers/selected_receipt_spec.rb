@@ -167,6 +167,33 @@ RSpec.describe Legion::Extensions::Factory::Helpers::SelectedReceipt do
     expect(commits).to eq(%w[project_report factory_receipt])
   end
 
+  context 'with Developer local custody' do
+    let(:context) { { task_id: 3, function_id: 7 } }
+
+    before { stub_const('Legion::Extensions::Developer::Helpers::LocalProjectRequest', owner) }
+
+    it 'records and replays the local receipt with native local effect identity and no successor' do
+      assignment.delete(:next_stage)
+      outputs.delete(:next_input)
+      expect(manager).not_to receive(:next_assignment)
+      result = invoke
+      expect(result).to include(success: true, quality: 'unassessed', receipt_ref: 'receipt-1')
+      expect(result).not_to have_key(:next)
+      payload = result[:effect][:payload]
+      expect(payload[:request]).to eq(identity)
+      expect(payload[:effect]).to eq(kind: 'material', identity: 'receipt-1', task_id: 3)
+      expect(invoke).to eq(result)
+      expect(commits).to eq(%w[project_report factory_receipt])
+    end
+
+    it 'holds an attempted fleet successor before any local material or effect write' do
+      expect(owner).not_to receive(:commit_effect)
+      expect(owner).not_to receive(:commit_material)
+      expect(manager).not_to receive(:next_assignment)
+      expect(invoke).to include(success: false, reason: :local_fleet_handoff_forbidden)
+    end
+  end
+
   it 'refuses a missing, tampered, direct-Results or differently bound selection before an effect' do
     expect(owner).not_to receive(:commit_effect)
     materials.delete('selection-1')

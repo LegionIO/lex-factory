@@ -16,14 +16,13 @@ module Legion
           extend Legion::JSON::Helper
           extend self
 
-          def read(scope_ref:, operation_id:, assignment:, task_context:, **)
-            owner = Legion::Extensions::Developer::Helpers::ProjectRequest
+          def read(scope_ref:, operation_id:, assignment:, task_context:, owner: Legion::Extensions::Developer::Helpers::ProjectRequest, **)
             return { success: false, reason: :candidate_contract_unavailable } unless assignment.is_a?(Hash)
 
             original = owner.resolve_request(project_ref: assignment[:project_ref], request_ref: assignment[:request_ref], task_context: task_context)
             return original unless original[:success] == true
             return { success: false, reason: :request_revision_mismatch } unless same_request?(assignment: assignment, original: original,
-                                                                                               scope_ref: scope_ref, task_context: task_context)
+                                                                                               scope_ref: scope_ref, task_context: task_context, owner: owner)
 
             reference = assignment[:candidate_ref]
             digest = assignment[:candidate_digest]
@@ -51,10 +50,13 @@ module Legion
             { success: false, reason: :invalid_candidate_material }
           end
 
-          def same_request?(assignment:, original:, scope_ref:, task_context:, **)
-            binding = task_context.fetch(:entry_binding)
+          def same_request?(assignment:, original:, scope_ref:, task_context:, owner:, **)
+            binding = task_context[:entry_binding]
+            admitted = Legion::Extensions::Factory::Helpers::SharedConstruction.local_owner?(owner: owner) ||
+                       (binding.is_a?(Hash) && original[:request_revision] == binding[:request_revision] &&
+                         original[:request_digest] == binding[:request_digest])
             original[:request].is_a?(Hash) && original[:scope_ref] == scope_ref &&
-              original[:request_revision] == binding[:request_revision] && original[:request_digest] == binding[:request_digest] &&
+              admitted &&
               %i[project_ref request_ref request_revision request_digest scope_ref].all? { |key| assignment[key] == original[key] }
           end
 
