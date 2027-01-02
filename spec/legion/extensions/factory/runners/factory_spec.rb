@@ -36,6 +36,25 @@ RSpec.describe Legion::Extensions::Factory::Runners::Factory do
   end
 
   describe '.run_pipeline' do
+    it 'holds native shared work before any specification or generation effect despite omitted caller markers' do
+      allow(Legion::Extensions::Factory::Helpers::SharedConstruction).to receive(:task_context).and_return(entry_binding: {})
+      expect(Legion::Extensions::Factory::Helpers::SpecWriter).not_to receive(:resolve_inputs)
+      expect(Legion::Extensions::Factory::PipelineRunner).not_to receive(:new)
+      expect(described_class.run_pipeline(work_item: { title: 'Build' }, shared: false))
+        .to include(success: false, status: 'task.skipped', reason: :construction_required)
+    end
+
+    it 'recovers managed identity from the native task owner when context omits the binding' do
+      status = Module.new do
+        def self.managed_task?(task_id:); end
+      end
+      stub_const('Legion::Runner::Status', status)
+      allow(Legion::Extensions::Factory::Helpers::SharedConstruction).to receive(:task_context).and_return({})
+      expect(status).to receive(:managed_task?).with(task_id: 17).and_return(true)
+      expect(Legion::Extensions::Factory::Helpers::SpecWriter).not_to receive(:resolve_inputs)
+      expect(described_class.run_pipeline(task_id: 17)).to include(reason: :construction_required)
+    end
+
     it 'reports an unassessed delivery if the host lacks Codegen' do
       result = described_class.run_pipeline(spec_path: spec_path, output_dir: tmp_dir)
       expect(result).to include(success: false, status: :unassessed)

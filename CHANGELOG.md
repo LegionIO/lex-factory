@@ -1,5 +1,52 @@
 # Changelog
 
+## [0.1.28] - 2027-01-01
+
+### Fixed
+- Bind an immediate Construction-selected Factory receipt stage to the actual receiving operation, refusing a different Factory operation before receipt or effect writes.
+- Exercise the complete Factory artifact-only receiver, candidate/selection readers, declared outputs and replay without requiring evaluation or measurement material. Intervening assessed stages retain their existing contracts.
+
+## [0.1.27] - 2027-01-01
+
+### Fixed
+- Enable Factory Receipt by default while honoring an explicit `extensions.factory.receipt.enabled: false` override at actor availability, runner pickup and the existing conditional Data requirement.
+- Keep immutable input, custody and selected-evidence checks binding; enabling the capability does not create a Factory assignment, assessment or workflow acceptance.
+
+## [0.1.26] - 2027-01-01
+
+### Added
+- Read and record selected Factory receipts through Developer's existing daemon-local custody owner for tracked local work, preserving request, candidate and report commitments without fleet tenancy.
+- Keep local receipt effects in the native local format and refuse fleet successors before writes; fleet receipts retain admitted graph, relationship and root checks. Receipt remains disabled pending runtime qualification.
+
+## [0.1.25] - 2027-01-01
+
+### Fixed
+- Validate immutable Construction selection and request policy separately from later Eval/Validator evidence, so pre-grade selection never requires a future report digest. Preserve completed producer, input, candidate, source and root checks for post-grade evidence.
+- Bind selection to the declared Construction successor, including an intervening grade, without permitting Eval to select policy or manufacture a passing report.
+
+## [0.1.24] - 2027-01-01
+
+### Added
+- Consume Developer terminal-selection material, verify selected committed report provenance, and record bounded declared-path coverage, a canonical project report and typed Factory receipt without generation, grading or publication.
+- Commit the preassigned Results input through custody after effect evidence, verify the installed relationship and admitted graph, and recover/replay the same receipt and handoff.
+- Keep unsupported or missing selected evidence held; preserve failed measurements. Receipt stays disabled pending source and runtime qualification.
+
+## [0.1.23] - 2027-01-01
+
+### Added
+- Read Developer's committed candidate through custody and verify its exact request revision, declared construction output, source-set identity, bytes and complete manifest before the existing report-contract hold.
+- Preserve candidate custody and integrity refusals without creating a receipt, qualification or successor; optional-edge selection and requirements coverage still require their producer contract.
+
+## [0.1.22] - 2027-01-01
+
+### Added
+- Add a disabled native Receipt subscription with four portable inputs and explicit custody, binding and report-contract holds; it produces no receipt or successor until the producer contract exists.
+- Block native managed work at the standalone generation entry before specification writes, generation, review or publication.
+
+### Changed
+- Require Data only when Receipt is enabled; remove the extension-wide LLM startup requirement while retaining generation capability checks at use.
+- Keep delivery fixtures compatible with Exec's explicit Git path separator as well as its earlier supported command shape.
+
 ## [0.1.21] - 2026-12-31
 
 ### Fixed
