@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.28] - 2027-01-01
+
+### Fixed
+- Bind an immediate Construction-selected Factory receipt stage to the actual receiving operation, refusing a different Factory operation before receipt or effect writes.
+- Exercise the complete Factory artifact-only receiver, candidate/selection readers, declared outputs and replay without requiring evaluation or measurement material. Intervening assessed stages retain their existing contracts.
+
 ## [0.1.27] - 2027-01-01
 
 ### Fixed

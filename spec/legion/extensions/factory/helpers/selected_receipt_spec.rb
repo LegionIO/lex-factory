@@ -13,6 +13,7 @@ RSpec.describe Legion::Extensions::Factory::Helpers::SelectedReceipt do
   end
   let(:owner) do
     Module.new do
+      def self.resolve_assignment(**); end
       def self.resolve_request(**); end
       def self.read_material(**); end
       def self.effect(**); end
@@ -66,6 +67,8 @@ RSpec.describe Legion::Extensions::Factory::Helpers::SelectedReceipt do
       operations:   {
         'construct-1': { action: 'construct', next_stage: 'factory-1', terminal_selection: { target: 'factory_receipt', next_stage: 'factory-1' },
                          outputs: { terminal_selection: slot(reference: 'selection-1', role: 'terminal_selection') } },
+        'factory-1':   { action: 'factory_receipt', input_ref: 'factory-input', destination: { function_id: 7 }, outputs: outputs,
+                         effect_receipt_ref: 'factory-effect' },
         'result-1':    { action: 'result', destination: { function_id: 8 }, input_ref: 'result-input', outputs: {}, effect_receipt_ref: 'result-effect' }
       } }
   end
@@ -192,6 +195,55 @@ RSpec.describe Legion::Extensions::Factory::Helpers::SelectedReceipt do
       expect(manager).not_to receive(:next_assignment)
       expect(invoke).to include(success: false, reason: :local_fleet_handoff_forbidden)
     end
+
+    context 'through Receipt.record with an original artifact-only assignment' do
+      let(:source) { "raise 'candidate must remain inert'\n" }
+      let(:candidate) do
+        super().merge(schema: 1, claim: 'project_candidate', sources: { 'lib/example.rb': source },
+                      manifest: { 'lib/example.rb': { byte_length: source.bytesize, sha256: Digest::SHA256.hexdigest(source) } })
+      end
+      let(:selection) { super().merge(candidate_digest: digest(value: candidate)) }
+      let(:assignment) do
+        super().except(:next_stage).merge(schema: 1, operation_id: 'factory-1', output_scope: 'scope-1', effect_receipt_ref: 'factory-effect',
+                                          candidate_digest: digest(value: candidate), predecessor_effect_ref: 'construct-effect',
+                                          predecessor_effect_digest: 'e' * 64)
+      end
+      let(:outputs) { super().except(:next_input) }
+
+      before do
+        request[:source_manifest] = { source_set_digest: 'd' * 64 }
+        request[:operations][:'construct-1'][:outputs][:candidate] = slot(reference: 'candidate-1', role: 'candidate')
+        materials['candidate-1'] = { role: 'candidate', bytes: schema.bytes(value: candidate) }
+        allow(Legion::Extensions::Factory::Helpers::ConstructionCandidate).to receive(:read).and_call_original
+        boundary = Legion::Extensions::Factory::Helpers::SharedConstruction
+        allow(boundary).to receive_messages(task_context: context, custody_available?: true, custody_owner: owner)
+        allow(owner).to receive(:resolve_assignment).with(**arguments, action: 'factory_receipt', task_context: context)
+                                                    .and_return(success: true, assignment: assignment)
+        allow(owner).to receive(:resolve_request).and_return(identity.merge(success: true, request: request))
+      end
+
+      it 'records and replays the verified candidate and declared outputs without requesting any evaluator' do
+        expect(manager).not_to receive(:next_assignment)
+        expect(owner).not_to receive(:effect).with(hash_including(operation_id: 'grade-1'))
+        result = Legion::Extensions::Factory::Runners::Receipt.record(**arguments)
+        expect(result).to include(success: true, status: 'task.completed', quality: 'unassessed', candidate_digest: digest(value: candidate))
+        expect(result).not_to have_key(:next)
+        expect(Legion::JSON.load(materials['report-1'][:bytes])).to include(reports: {}, quality: 'unassessed', delivery: { status: 'not_requested' })
+        expect(Legion::Extensions::Factory::Runners::Receipt.record(**arguments)).to eq(result)
+        expect(commits).to eq(%w[project_report factory_receipt])
+      end
+    end
+  end
+
+  it 'refuses an immediate selection for another Factory operation before receipt effects' do
+    expect(owner).not_to receive(:commit_effect)
+    expect(owner).not_to receive(:commit_material)
+    request[:operations][:'factory-other'] = request[:operations][:'factory-1'].merge(input_ref: 'other-input')
+    request[:operations][:'construct-1'][:next_stage] = 'factory-other'
+    request[:operations][:'construct-1'][:terminal_selection][:next_stage] = selection[:next_stage] = 'factory-other'
+    materials['selection-1'][:bytes] = schema.bytes(value: selection)
+    assignment[:terminal_selection_digest] = digest(value: selection)
+    expect(invoke).to include(success: false, reason: :terminal_selection_mismatch)
   end
 
   it 'refuses a missing, tampered, direct-Results or differently bound selection before an effect' do

@@ -24,6 +24,12 @@ and broker delivery still require deployment verification.
 Receipt reopens Developer04's committed schema-1 `project_candidate` and
 `terminal_selection` materials, checking the admitted request, declared producer,
 source set, complete candidate manifest, selection target and original request policy.
+When Construction selects Factory as its immediate successor, that selection must
+name the receiving Factory operation. Another Factory operation in the same request
+cannot consume it. The source receiver supports an original `artifact_only`
+assignment with no assessment or measurement material; it records quality as
+`unassessed` and requires the declared report/receipt output slots and original
+Construction-selected material. This contract does not retrofit earlier requests.
 The immutable pre-grade selection binds the candidate and Construction's declared
 successor (which may be Eval). Later assessment/report references and digests belong
 to the post-grade assignment and are verified independently through producer custody;

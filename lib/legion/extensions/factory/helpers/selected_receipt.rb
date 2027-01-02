@@ -107,6 +107,7 @@ module Legion
             valid = @assignment[:terminal_selection] == 'factory_receipt' && declared.is_a?(Hash) && slot.is_a?(Hash) &&
                     slot[:role] == 'terminal_selection' && slot[:reference] == @assignment[:terminal_selection_ref] &&
                     declared[:target] == 'factory_receipt' && declared[:next_stage] == producer[:next_stage] &&
+                    selected_receiver?(producer: producer) &&
                     %w[artifact_only independently_assessed].include?(@assignment[:construction_policy]) &&
                     @assignment[:construction_policy] == @request[:construction_policy] &&
                     expected.all? { |key, value| selection[key] == value } &&
@@ -114,6 +115,17 @@ module Legion
                       selection[key] == declared[key]
                     end
             @schema.reject!(reason: :terminal_selection_mismatch) unless valid
+          end
+
+          def selected_receiver?(producer:, **)
+            stage = producer[:next_stage]
+            operation = stage.is_a?(String) && @request.fetch(:operations)[stage.to_sym]
+            return false unless operation.is_a?(Hash)
+
+            # An immediate Factory selection names this operation, not any other
+            # Factory operation in the same request. Intervening jobs retain
+            # their existing evidence and native relationship checks.
+            operation[:action] != 'factory_receipt' || stage == @arguments[:operation_id]
           end
 
           def selected_reports(**)
