@@ -18,11 +18,14 @@ RSpec.describe Legion::Extensions::Factory::Runners::Receipt do
     expect(described_class.definition_for(:record)[:inputs].keys).to match_array(arguments.keys)
   end
 
-  it 'is disabled without loading Developer and validates malformed references first' do
+  it 'honors explicit false without loading Developer and validates malformed references first' do
     expect(boundary).not_to receive(:custody_available?)
-    expect(described_class.record(**arguments)).to include(success: false, status: 'task.skipped', reason: :receipt_disabled)
-    expect(described_class.record(**arguments, input_digest: 'wrong')).to include(reason: :invalid_reference)
-    expect(Legion::Extensions::Factory.data_required?).to be(false)
+    Legion::Settings.with_overlay(extensions: { factory: { receipt: { enabled: false } } }) do
+      expect(described_class.record(**arguments)).to include(success: false, status: 'task.skipped', reason: :receipt_disabled)
+      expect(described_class.record(**arguments, input_digest: 'wrong')).to include(reason: :invalid_reference)
+      expect(Legion::Extensions::Factory.data_required?).to be(false)
+    end
+    expect(Legion::Extensions::Factory.data_required?).to be(true)
     expect(Legion::Extensions::Factory.llm_required?).to be(false)
   end
 

@@ -17,7 +17,7 @@ module Legion
           proposal_only:          false,
           checkout_root:          nil,
           manifest_dir:           nil,
-          receipt:                { enabled: false },
+          receipt:                { enabled: true },
           runners:                { receipt: { remote_invocable: true } },
           codegen_chat:           {}
         }

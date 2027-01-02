@@ -8,9 +8,10 @@ Use Ruby 3.4 or later. Add `gem 'lex-factory'` to the host's Gemfile and run `bu
 
 ## Pipeline
 
-The optional `Runners::Receipt.record(scope_ref:, operation_id:, input_ref:, input_digest:, **)`
-entry point is dormant. `extensions.factory.receipt.enabled` defaults to `false`.
-Enabling it requires Data and optional Developer custody at the receiver. Developer
+The `Runners::Receipt.record(scope_ref:, operation_id:, input_ref:, input_digest:, **)`
+capability defaults on: `extensions.factory.receipt.enabled: true`. An explicit
+`false` override disables actor availability and runner pickup. Data is required
+while Receipt is enabled; Developer custody is discovered at the receiver. Developer
 0.1.12 or later also supplies daemon-local custody for a tracked local task. Factory
 uses that existing owner to resolve the immutable request, candidate and selected
 reports; the owner retains its installation/principal checks. Local receipts use the
@@ -56,7 +57,9 @@ holds without current completion or `next`; absent assigned next emits none.
 Completed replay rereads the same report/receipt and verifies or recovers only the
 same next input. Runner and Tasker own completion and dispatch.
 
-Keep Receipt disabled. Eval's inspected receiver now carries the candidate and
+Enabled Receipt still requires an actual committed Factory assignment and original
+terminal selection; availability alone supplies neither. Full Step05 receipt and
+graph acceptance remains incomplete. Eval's inspected receiver now carries the candidate and
 terminal-selection commitments into the next input, with its own assessment digest.
 Its bounded result still needs the predeclared selection fact for the installed
 terminal predicates. The complete inert combined workflow is withheld at that
@@ -68,7 +71,8 @@ restart and mixed-version qualification remain required before activation.
 Native managed tasks cannot enter standalone generation, even if caller metadata
 omits a shared-work marker. `run_pipeline` returns `construction_required` before
 specification writes or other effects. Status reads remain available. Standalone
-spec/work-item calls retain their signatures and need neither Developer nor Data.
+spec/work-item calls retain their signatures. Disable the Receipt capability explicitly
+to load standalone Factory without Data; those pipeline calls need no Developer custody.
 Factory has no extension-wide LLM startup requirement; generation still needs Codegen.
 
 1. **Discover** parses the specification, including sections and code blocks.

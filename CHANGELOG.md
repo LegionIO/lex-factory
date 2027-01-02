@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.27] - 2027-01-01
+
+### Fixed
+- Enable Factory Receipt by default while honoring an explicit `extensions.factory.receipt.enabled: false` override at actor availability, runner pickup and the existing conditional Data requirement.
+- Keep immutable input, custody and selected-evidence checks binding; enabling the capability does not create a Factory assignment, assessment or workflow acceptance.
+
 ## [0.1.26] - 2027-01-01
 
 ### Added

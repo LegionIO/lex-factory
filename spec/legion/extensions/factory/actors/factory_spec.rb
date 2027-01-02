@@ -29,9 +29,11 @@ RSpec.describe Legion::Extensions::Factory::Actor::Receipt do
     expect(described_class.instance_methods(false)).not_to include(:runner_class, :runner_function, :function, :action)
     expect(actor.generate_task?).to be(false)
     expect(actor.check_subtask?).to be(true)
-    expect(described_class.enabled).to be(false)
-    Legion::Settings.with_overlay(extensions: { factory: { receipt: { enabled: true } } }) do
-      expect(described_class.enabled).to be(true)
+    expect(Legion::Extensions::Factory.default_settings[:receipt][:enabled]).to be(true)
+    expect(described_class.enabled).to be(true)
+    Legion::Settings.with_overlay(extensions: { factory: { receipt: { enabled: false } } }) do
+      expect(described_class.enabled).to be(false)
     end
+    expect(described_class.enabled).to be(true)
   end
 end
